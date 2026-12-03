@@ -29,7 +29,13 @@ class SessionReportBuilder {
     final session = await sessionRepository.getSession(sessionUuid);
     if (session == null) return null;
     final events = await sessionRepository.listCandidateEvents(sessionUuid);
-    final artifact = await syncArtifactRepository?.getArtifact(sessionUuid);
+    RawSyncArtifact? artifact;
+    try {
+      artifact = await syncArtifactRepository?.getArtifact(sessionUuid);
+    } catch (_) {
+      // Missing/unreadable artifact should not block report rendering.
+      artifact = null;
+    }
     return buildFromSessionAndEvents(
       session: session,
       events: events,

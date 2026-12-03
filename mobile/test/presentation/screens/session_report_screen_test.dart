@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
 import 'package:paddle_mobile/domain/entities/candidate_event.dart';
+import 'package:paddle_mobile/domain/entities/raw_sync_artifact.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
+import 'package:paddle_mobile/domain/repositories/sync_artifact_repository.dart';
 import 'package:paddle_mobile/presentation/screens/session_report_screen.dart';
 
 Session _session(String uuid) {
@@ -39,6 +41,22 @@ CandidateEvent _event(int seq, {bool crcOk = true, int qualityFlags = 0}) {
     crcOk: crcOk,
     rawBytes: Uint8List.fromList(<int>[seq]),
   );
+}
+
+class _ThrowingSyncArtifactRepository implements SyncArtifactRepository {
+  @override
+  Future<void> deleteArtifact(String sessionUuid) async {}
+
+  @override
+  Future<RawSyncArtifact?> getArtifact(String sessionUuid) async {
+    throw StateError('artifact missing');
+  }
+
+  @override
+  Future<List<RawSyncArtifact>> listArtifacts() async => <RawSyncArtifact>[];
+
+  @override
+  Future<void> saveArtifact(RawSyncArtifact artifact) async {}
 }
 
 void main() {
@@ -102,6 +120,27 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Session not found.'), findsOneWidget);
+    });
+
+    testWidgets('handles missing/unreadable artifact gracefully', (tester) async {
+      final repo = InMemorySessionRepository();
+      await repo.saveCommittedSession(_session('s1'));
+      await repo.saveCandidateEvents(<CandidateEvent>[_event(1)]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionReportScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            syncArtifactRepository: _ThrowingSyncArtifactRepository(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Session Report'), findsOneWidget);
+      expect(find.textContaining('Artifact status: not found'), findsOneWidget);
+      expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
     });
   });
 }

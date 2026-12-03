@@ -88,6 +88,30 @@ class _FlakyChunkTransport extends MockSyncTransport {
   }
 }
 
+class _AckCheckingTransport extends MockSyncTransport {
+  _AckCheckingTransport({
+    required super.deviceId,
+    required this.artifactRepo,
+    required this.sessionId,
+  });
+
+  final InMemorySyncArtifactRepository artifactRepo;
+  final String sessionId;
+  bool ackSawCommittedArtifact = false;
+
+  @override
+  Future<void> sendCommitAck({
+    required String deviceId,
+    required String sessionId,
+  }) async {
+    if (sessionId == this.sessionId) {
+      final artifact = await artifactRepo.getArtifact(sessionId);
+      ackSawCommittedArtifact = artifact?.committedAt != null;
+    }
+    await super.sendCommitAck(deviceId: deviceId, sessionId: sessionId);
+  }
+}
+
 void main() {
   group('SessionSyncOrchestrator (mock transport + in-memory repo)', () {
     test('syncs a session: transfer -> verify -> commit -> ack -> can delete', () async {
@@ -321,6 +345,164 @@ void main() {
       expect(events[1].eventSeq, 2);
       expect(events[0].crcOk, isTrue);
       expect(events[0].schemaVersion, 0);
+    });
+
+    test('resume persists across orchestrator instances and does not duplicate raw artifacts',
+        () async {
+      const deviceId = 'dev1';
+      const sessionId = 'sess-persist-resume';
+      final golden = ProtocolArtifactLoader.loadCandidateEventV0ExampleBin();
+      final artifact = ProtocolArtifactLoader.buildDraftSessionArtifact(
+        header: ProtocolArtifactLoader.loadSessionHeaderV0ExampleBin(),
+        eventRecords: <Uint8List>[golden, _eventRecordWithSeq(golden, 2)],
+        trailer: ProtocolArtifactLoader.loadSessionTrailerV0ExampleBin(),
+      );
+
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      final transport = _FlakyChunkTransport(
+        deviceId: deviceId,
+        failOnSessionId: sessionId,
+        failOnChunkIndex: 1,
+      )..setSessionArtifactAsChunks(sessionId, artifactBytes: artifact, chunkSize: 64);
+      final session = _testSession(
+        sessionId: sessionId,
+        deviceId: deviceId,
+        expectedBytes: artifact.length,
+        digest: 'golden-digest',
+      );
+      final totalChunks = transport.chunksForSession(sessionId).length;
+
+      final orchestrator1 = SessionSyncOrchestrator(
+        deviceId: deviceId,
+        transport: transport,
+        repository: repo,
+        artifactRepository: artifactRepo,
+      );
+
+      await expectLater(
+        orchestrator1.startOrResumeTransfer(
+          sessionId: sessionId,
+          totalChunks: totalChunks,
+          sessionMetadata: session,
+          rawArtifactPathOrRef: 'tmp/$sessionId.bin',
+        ),
+        throwsA(isA<StateError>()),
+      );
+      orchestrator1.pauseForRecoverable('simulated disconnect');
+
+      // New orchestrator instance simulates app restart; same repos/transport.
+      final orchestrator2 = SessionSyncOrchestrator(
+        deviceId: deviceId,
+        transport: transport,
+        repository: repo,
+        artifactRepository: artifactRepo,
+      );
+
+      await orchestrator2.startOrResumeTransfer(
+        sessionId: sessionId,
+        totalChunks: totalChunks,
+        sessionMetadata: session,
+        rawArtifactPathOrRef: 'tmp/$sessionId.bin',
+      );
+
+      expect(orchestrator2.stateMachine.state, SyncState.awaitingDeviceAck);
+      expect(transport.fetchCountFor(sessionId, 0), 1,
+          reason: 'persisted verified chunk should not be refetched');
+      expect(transport.fetchCountFor(sessionId, 1), 1);
+
+      final artifacts = await artifactRepo.listArtifacts();
+      expect(artifacts.where((a) => a.sessionUuid == sessionId).length, 1,
+          reason: 'raw artifact should not be duplicated');
+      final storedArtifact = await artifactRepo.getArtifact(sessionId);
+      expect(storedArtifact, isNotNull);
+      expect(storedArtifact!.committedAt, isNotNull);
+      expect(storedArtifact.byteLength, artifact.length);
+    });
+
+    test('committed artifact is not duplicated on repeated resume/start calls', () async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      final transport = MockSyncTransport(deviceId: 'dev1');
+      const sessionId = 'sess-idempotent';
+      transport.setChunksForSession(sessionId, [
+        ChunkPayload(
+          id: const SyncChunkId(deviceId: 'dev1', sessionId: sessionId, chunkIndex: 0),
+          offsetBytes: 0,
+          lengthBytes: 3,
+          data: Uint8List.fromList([1, 2, 3]),
+          isLast: true,
+        ),
+      ]);
+      final session = _testSession(sessionId: sessionId, deviceId: 'dev1', expectedBytes: 3);
+      final orchestrator = SessionSyncOrchestrator(
+        deviceId: 'dev1',
+        transport: transport,
+        repository: repo,
+        artifactRepository: artifactRepo,
+      );
+
+      await orchestrator.startOrResumeTransfer(
+        sessionId: sessionId,
+        totalChunks: 1,
+        sessionMetadata: session,
+        rawArtifactPathOrRef: 'tmp/$sessionId.bin',
+      );
+      expect(orchestrator.stateMachine.state, SyncState.awaitingDeviceAck);
+
+      // Repeated call should be idempotent and not duplicate artifacts.
+      await orchestrator.startOrResumeTransfer(
+        sessionId: sessionId,
+        totalChunks: 1,
+        sessionMetadata: session,
+        rawArtifactPathOrRef: 'tmp/$sessionId.bin',
+      );
+
+      final artifacts = await artifactRepo.listArtifacts();
+      expect(artifacts.where((a) => a.sessionUuid == sessionId).length, 1);
+      expect(transport.fetchCountFor(sessionId, 0), 1);
+    });
+
+    test('artifact is committed before device ACK is sent', () async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      late _AckCheckingTransport transport;
+      transport = _AckCheckingTransport(
+        deviceId: 'dev1',
+        artifactRepo: artifactRepo,
+        sessionId: 'sess-ack-order',
+      );
+      const sessionId = 'sess-ack-order';
+      transport.setChunksForSession(sessionId, [
+        ChunkPayload(
+          id: const SyncChunkId(deviceId: 'dev1', sessionId: sessionId, chunkIndex: 0),
+          offsetBytes: 0,
+          lengthBytes: 4,
+          data: Uint8List.fromList([9, 8, 7, 6]),
+          isLast: true,
+        ),
+      ]);
+
+      final orchestrator = SessionSyncOrchestrator(
+        deviceId: 'dev1',
+        transport: transport,
+        repository: repo,
+        artifactRepository: artifactRepo,
+      );
+      final session = _testSession(sessionId: sessionId, deviceId: 'dev1', expectedBytes: 4);
+
+      await orchestrator.startOrResumeTransfer(
+        sessionId: sessionId,
+        totalChunks: 1,
+        sessionMetadata: session,
+        rawArtifactPathOrRef: 'tmp/$sessionId.bin',
+      );
+      expect(orchestrator.stateMachine.state, SyncState.awaitingDeviceAck);
+
+      await orchestrator.acknowledgeCommitted(sessionId);
+
+      expect(transport.ackSawCommittedArtifact, isTrue);
+      expect(transport.ackedSessions, contains(sessionId));
     });
   });
 }

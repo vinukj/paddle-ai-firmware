@@ -5,6 +5,7 @@ import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dar
 import 'package:paddle_mobile/data/repositories/in_memory_sync_artifact_repository.dart';
 import 'package:paddle_mobile/domain/entities/raw_sync_artifact.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
+import 'package:paddle_mobile/sync/sync_chunk.dart';
 import 'package:paddle_mobile/sync/sync_transport.dart';
 import 'package:paddle_mobile/presentation/screens/sync_center_screen.dart';
 
@@ -30,6 +31,21 @@ Session _session({
     integrityStatus: integrityStatus,
     syncState: syncState,
   );
+}
+
+class _FailOnceSyncTransport extends MockSyncTransport {
+  _FailOnceSyncTransport({required super.deviceId});
+
+  bool failNextFetch = true;
+
+  @override
+  Future<ChunkPayload> fetchChunk(ChunkRequest request) async {
+    if (failNextFetch) {
+      failNextFetch = false;
+      throw StateError('simulated sync failure');
+    }
+    return super.fetchChunk(request);
+  }
 }
 
 void main() {
@@ -224,6 +240,63 @@ void main() {
       expect(find.text('Session Report'), findsOneWidget);
       expect(find.textContaining('Sync state: committed'), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
+    });
+
+    testWidgets('shows clear failure and retry state when sync fails', (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session(
+          uuid: 's-fail',
+          syncState: SessionSyncState.transferred,
+          integrityStatus: 'transferred',
+        ),
+      );
+
+      final transport = _FailOnceSyncTransport(deviceId: 'dev-1')
+        ..setSessionArtifactAsChunks(
+          's-fail',
+          artifactBytes: Uint8List.fromList(List<int>.generate(128, (i) => i)),
+          chunkSize: 64,
+        );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+            syncTransport: transport,
+            syncDeviceId: 'dev-1',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final syncButton = find.descendant(
+        of: find.byKey(const ValueKey<String>('session-s-fail')),
+        matching: find.widgetWithText(OutlinedButton, 'Sync session'),
+      );
+      expect(syncButton, findsOneWidget);
+
+      await tester.tap(syncButton);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('sync-status-card')), findsOneWidget);
+      expect(find.textContaining('Sync failed for s-fail'), findsOneWidget);
+      expect(find.byKey(const Key('sync-failure-message')), findsOneWidget);
+      expect(find.byKey(const Key('sync-retry-button')), findsOneWidget);
+      expect(find.textContaining('Failed (retry available)'), findsOneWidget);
+      expect(find.textContaining('Last error:'), findsOneWidget);
+
+      final retryButton = find.byKey(const Key('sync-retry-button'));
+      await tester.tap(retryButton);
+      await tester.pumpAndSettle();
+
+      final updated = await repo.getSession('s-fail');
+      expect(updated, isNotNull);
+      expect(updated!.syncState, SessionSyncState.committed);
+      expect(find.textContaining('Synced s-fail'), findsOneWidget);
+      expect(find.byKey(const Key('sync-retry-button')), findsNothing);
     });
   });
 }

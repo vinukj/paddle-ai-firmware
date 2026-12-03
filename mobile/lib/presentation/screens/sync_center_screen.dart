@@ -73,6 +73,8 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
   bool _syncInProgress = false;
   String? _syncStatus;
   String? _syncedSessionId;
+  String? _failedSessionId;
+  String? _failureMessage;
 
   @override
   void initState() {
@@ -177,6 +179,8 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
 
     setState(() {
       _syncInProgress = true;
+      _failedSessionId = null;
+      _failureMessage = null;
       _syncStatus = 'Syncing ${session.sessionUuid}...';
     });
     try {
@@ -254,8 +258,17 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
       });
     } catch (e) {
       if (!mounted) return;
+      // Reset orchestrator for a clean retry after failure.
+      _orchestrator = SessionSyncOrchestrator(
+        deviceId: widget.syncDeviceId,
+        transport: transport,
+        repository: _repository,
+        artifactRepository: _artifactRepository,
+      );
       setState(() {
-        _syncStatus = 'Sync failed for ${session.sessionUuid}: $e';
+        _failedSessionId = session.sessionUuid;
+        _failureMessage = '$e';
+        _syncStatus = 'Sync failed for ${session.sessionUuid}.';
       });
     } finally {
       if (mounted) {
@@ -314,15 +327,31 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
               cursor++;
               if (_syncStatus != null) {
                 if (index == cursor) {
-                  return _SyncStatusCard(status: _syncStatus!);
+                  final failedId = _failedSessionId;
+                  final failedSession = failedId == null
+                      ? null
+                      : sessions
+                          .cast<Session?>()
+                          .firstWhere((s) => s!.sessionUuid == failedId, orElse: () => null);
+                  return _SyncStatusCard(
+                    status: _syncStatus!,
+                    isFailure: failedId != null,
+                    failureMessage: _failureMessage,
+                    onRetry: failedSession == null || _syncInProgress
+                        ? null
+                        : () => _runDemoSync(failedSession),
+                  );
                 }
                 cursor++;
               }
               final session = sessions[index - cursor];
               final artifact = artifactsBySession[session.sessionUuid];
+              final isFailed = _failedSessionId == session.sessionUuid;
               return _SessionSyncCard(
                 session: session,
                 artifact: artifact,
+                isFailed: isFailed,
+                failureMessage: isFailed ? _failureMessage : null,
                 canSync: !_syncInProgress &&
                     _orchestrator != null &&
                     session.syncState != SessionSyncState.committed &&
@@ -432,17 +461,56 @@ class _SyncCenterNotice extends StatelessWidget {
 }
 
 class _SyncStatusCard extends StatelessWidget {
-  const _SyncStatusCard({required this.status});
+  const _SyncStatusCard({
+    required this.status,
+    this.isFailure = false,
+    this.failureMessage,
+    this.onRetry,
+  });
 
   final String status;
+  final bool isFailure;
+  final String? failureMessage;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Card(
       key: const Key('sync-status-card'),
+      color: isFailure ? theme.colorScheme.errorContainer : null,
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: Text(status),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              status,
+              style: isFailure
+                  ? TextStyle(color: theme.colorScheme.onErrorContainer)
+                  : null,
+            ),
+            if (isFailure && failureMessage != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                failureMessage!,
+                key: const Key('sync-failure-message'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onErrorContainer,
+                ),
+              ),
+            ],
+            if (isFailure && onRetry != null) ...[
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('sync-retry-button'),
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry sync'),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -457,6 +525,8 @@ class _SessionSyncCard extends StatelessWidget {
     required this.onSync,
     required this.onViewReport,
     required this.onDeleteDeviceCopy,
+    this.isFailed = false,
+    this.failureMessage,
   });
 
   final Session session;
@@ -466,6 +536,8 @@ class _SessionSyncCard extends StatelessWidget {
   final VoidCallback onSync;
   final VoidCallback onViewReport;
   final VoidCallback onDeleteDeviceCopy;
+  final bool isFailed;
+  final String? failureMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -490,8 +562,21 @@ class _SessionSyncCard extends StatelessWidget {
             _LabelValue(label: 'Integrity', value: session.integrityStatus),
             _LabelValue(
               label: 'Sync state',
-              value: _syncStateLabel(session.syncState),
+              value: isFailed
+                  ? 'Failed (retry available)'
+                  : _syncStateLabel(session.syncState),
             ),
+            if (isFailed && failureMessage != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  'Last error: $failureMessage',
+                  key: Key('sync-error-${session.sessionUuid}'),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ),
             _LabelValue(
               label: 'Artifact status',
               value: artifactStatus,
@@ -525,8 +610,8 @@ class _SessionSyncCard extends StatelessWidget {
               children: [
                 OutlinedButton.icon(
                   onPressed: canSync ? onSync : null,
-                  icon: const Icon(Icons.sync),
-                  label: const Text('Sync session'),
+                  icon: Icon(isFailed ? Icons.refresh : Icons.sync),
+                  label: Text(isFailed ? 'Retry sync' : 'Sync session'),
                 ),
                 OutlinedButton.icon(
                   onPressed: onViewReport,

@@ -8,6 +8,7 @@ import 'package:paddle_mobile/domain/entities/candidate_event.dart';
 import 'package:paddle_mobile/domain/entities/raw_sync_artifact.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
 import 'package:paddle_mobile/domain/entities/session_metric.dart';
+import 'package:paddle_mobile/domain/repositories/sync_artifact_repository.dart';
 
 Session _session({
   String uuid = 's1',
@@ -49,6 +50,22 @@ CandidateEvent _event({
     crcOk: crcOk,
     rawBytes: Uint8List.fromList(<int>[seq]),
   );
+}
+
+class _ThrowingSyncArtifactRepository implements SyncArtifactRepository {
+  @override
+  Future<void> deleteArtifact(String sessionUuid) async {}
+
+  @override
+  Future<RawSyncArtifact?> getArtifact(String sessionUuid) async {
+    throw StateError('artifact store unavailable');
+  }
+
+  @override
+  Future<List<RawSyncArtifact>> listArtifacts() async => <RawSyncArtifact>[];
+
+  @override
+  Future<void> saveArtifact(RawSyncArtifact artifact) async {}
 }
 
 void main() {
@@ -217,6 +234,27 @@ void main() {
       expect(report.rawSyncArtifact, same(artifact));
       expect(report.isPendingValidation, isTrue);
       expect(report.pendingValidationLabel.toLowerCase(), contains('no ml'));
+    });
+
+    test('handles missing/unreadable artifact gracefully', () async {
+      final repo = InMemorySessionRepository();
+      await repo.saveCommittedSession(_session());
+      await repo.saveCandidateEvents(<CandidateEvent>[_event(seq: 1)]);
+
+      final builder = SessionReportBuilder(
+        sessionRepository: repo,
+        syncArtifactRepository: _ThrowingSyncArtifactRepository(),
+      );
+
+      final report = await builder.build('s1');
+
+      expect(report, isNotNull);
+      expect(report!.rawSyncArtifact, isNull);
+      expect(report.hasRawSyncArtifact, isFalse);
+      expect(
+        report.qualityCaveats.any((c) => c.contains('No raw sync artifact reference')),
+        isTrue,
+      );
     });
   });
 }
