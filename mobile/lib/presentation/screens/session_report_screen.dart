@@ -1,0 +1,275 @@
+import 'package:flutter/material.dart';
+
+import '../../analysis/session_report.dart';
+import '../../analysis/session_report_builder.dart';
+import '../../domain/entities/session_metric.dart';
+import '../../domain/repositories/session_repository.dart';
+
+/// Session report skeleton (§7, M3).
+///
+/// Deterministic report from committed session/events via repository boundaries.
+/// No ML claims; clearly labeled pending validation.
+class SessionReportScreen extends StatefulWidget {
+  const SessionReportScreen({
+    super.key,
+    required this.sessionUuid,
+    required this.sessionRepository,
+    this.reportBuilder,
+    this.title = 'Session Report',
+  });
+
+  final String sessionUuid;
+  final SessionRepository sessionRepository;
+  final SessionReportBuilder? reportBuilder;
+  final String title;
+
+  @override
+  State<SessionReportScreen> createState() => _SessionReportScreenState();
+}
+
+class _SessionReportScreenState extends State<SessionReportScreen> {
+  late final SessionReportBuilder _builder;
+  late Future<SessionReport?> _reportFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _builder = widget.reportBuilder ??
+        SessionReportBuilder(sessionRepository: widget.sessionRepository);
+    _reportFuture = _builder.build(widget.sessionUuid);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: FutureBuilder<SessionReport?>(
+        future: _reportFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text('Failed to load report: ${snapshot.error}'),
+              ),
+            );
+          }
+          final report = snapshot.data;
+          if (report == null) {
+            return const Center(child: Text('Session not found.'));
+          }
+          return _ReportBody(report: report);
+        },
+      ),
+    );
+  }
+}
+
+class _ReportBody extends StatelessWidget {
+  const _ReportBody({required this.report});
+
+  final SessionReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _PendingValidationBanner(report: report),
+        const SizedBox(height: 12),
+        _SessionSummaryCard(report: report),
+        const SizedBox(height: 12),
+        _DeterministicCountsCard(report: report),
+        const SizedBox(height: 12),
+        _MetricsCard(metrics: report.metrics),
+        const SizedBox(height: 12),
+        _CaveatsCard(caveats: report.qualityCaveats),
+      ],
+    );
+  }
+}
+
+class _PendingValidationBanner extends StatelessWidget {
+  const _PendingValidationBanner({required this.report});
+
+  final SessionReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Card(
+      key: const Key('pending-validation-banner'),
+      color: colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Pending validation',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    color: colorScheme.onSecondaryContainer,
+                  ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              report.pendingValidationLabel,
+              key: const Key('pending-validation-label'),
+              style: TextStyle(color: colorScheme.onSecondaryContainer),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'No ML claims: stroke classification/model outputs are not included in this skeleton.',
+              key: const Key('no-ml-claims-label'),
+              style: TextStyle(color: colorScheme.onSecondaryContainer),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionSummaryCard extends StatelessWidget {
+  const _SessionSummaryCard({required this.report});
+
+  final SessionReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final session = report.session;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Session summary',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _row('Session', session.sessionUuid),
+            _row('Device', session.deviceId),
+            _row('Sport', session.sport),
+            _row('Sync state', session.syncState.name),
+            _row('Integrity', session.integrityStatus),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text('$label: $value'),
+      );
+}
+
+class _DeterministicCountsCard extends StatelessWidget {
+  const _DeterministicCountsCard({required this.report});
+
+  final SessionReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Deterministic counts',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            _row('Candidate events', '${report.candidateEventCount}'),
+            _row('CRC-OK events', '${report.crcOkCount}'),
+            _row('CRC-failed events', '${report.crcFailedCount}'),
+            _row('Quality-flagged events', '${report.qualityFlaggedEventCount}'),
+            _row(
+              'CRC-OK coverage',
+              '${(report.crcOkCoverage * 100).toStringAsFixed(1)}% '
+                  '(denominator: ${report.candidateEventCount})',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text('$label: $value'),
+      );
+}
+
+class _MetricsCard extends StatelessWidget {
+  const _MetricsCard({required this.metrics});
+
+  final List<SessionMetric> metrics;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Metrics (deterministic)',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            if (metrics.isEmpty)
+              const Text('No metrics available.')
+            else
+              ...metrics.map(
+                (m) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    '${m.metricName}: ${m.value} ${m.unit} '
+                    '(evidence: ${m.evidenceClass.name}, '
+                    'sample: ${m.sampleCount}/${m.denominator}, '
+                    'version: ${m.formulaOrModelVersion})',
+                    key: Key('metric-${m.metricName}'),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaveatsCard extends StatelessWidget {
+  const _CaveatsCard({required this.caveats});
+
+  final List<String> caveats;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Quality caveats',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            if (caveats.isEmpty)
+              const Text('No caveats.')
+            else
+              ...caveats.map(
+                (c) => Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('• $c'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

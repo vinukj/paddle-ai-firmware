@@ -1,7 +1,9 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
+import 'package:paddle_mobile/sync/sync_transport.dart';
 import 'package:paddle_mobile/presentation/screens/sync_center_screen.dart';
 
 Session _session({
@@ -85,6 +87,56 @@ void main() {
 
       expect(find.text('Session session-001'), findsOneWidget);
       expect(find.text('Session session-002'), findsOneWidget);
+    });
+  });
+
+  group('SyncCenterScreen sync wiring', () {
+    testWidgets('runs demo sync through injected mock transport and orchestrator dependencies',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      await repo.saveCommittedSession(
+        _session(
+          uuid: 's-transfer',
+          syncState: SessionSyncState.transferred,
+          integrityStatus: 'transferred',
+        ),
+      );
+
+      final transport = MockSyncTransport(deviceId: 'dev-1')
+        ..setSessionArtifactAsChunks(
+          's-transfer',
+          artifactBytes: Uint8List.fromList(List<int>.generate(128, (i) => i)),
+          chunkSize: 64,
+        );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncTransport: transport,
+            syncDeviceId: 'dev-1',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Session s-transfer'), findsOneWidget);
+      final syncButton = find.descendant(
+        of: find.byKey(const ValueKey<String>('session-s-transfer')),
+        matching: find.widgetWithText(OutlinedButton, 'Sync session'),
+      );
+      expect(syncButton, findsOneWidget);
+
+      await tester.tap(syncButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      final updated = await repo.getSession('s-transfer');
+      expect(updated, isNotNull);
+      expect(updated!.syncState, SessionSyncState.committed);
+      expect(find.textContaining('Committed'), findsWidgets);
+      expect(find.byKey(const Key('sync-status-card')), findsOneWidget);
+      expect(transport.ackedSessions, contains('s-transfer'));
     });
   });
 }

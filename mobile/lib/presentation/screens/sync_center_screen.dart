@@ -1,25 +1,51 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../../data/repositories/in_memory_session_repository.dart';
 import '../../domain/entities/session.dart';
 import '../../domain/repositories/session_repository.dart';
+import '../../sync/session_sync_orchestrator.dart';
+import '../../sync/sync_state.dart';
+import '../../sync/sync_transport.dart';
+import 'session_report_screen.dart';
 
 /// Sync Center skeleton (§7, §6).
 ///
-/// Lists device sessions and sync/commit states. Backed by a repository
-/// boundary (in-memory for local scaffolding/tests; local DB later).
-/// UI observes state; it does not drive raw GATT operations.
+/// Lists device sessions and sync/commit states. Backed by repository
+/// boundaries. Sync actions are wired through [SessionSyncOrchestrator] and
+/// [SyncTransport] dependencies for a local demo/stub flow; UI does not drive
+/// raw GATT operations directly.
 class SyncCenterScreen extends StatefulWidget {
   const SyncCenterScreen({
     super.key,
     this.sessionRepository,
+    this.syncOrchestrator,
+    this.syncTransport,
+    this.syncDeviceId = 'paddle-dev-001',
     this.title = 'Sync Center',
   });
 
   /// Persistence boundary used by this screen. Defaults to an in-memory
   /// repository seeded with sample sessions for skeleton/demo use.
   final SessionRepository? sessionRepository;
+
+  /// Optional injected orchestrator. When provided, it is used for sync actions.
+  final SessionSyncOrchestrator? syncOrchestrator;
+
+  /// Optional injected transport. Used to build a demo orchestrator when
+  /// [syncOrchestrator] is not provided.
+  final SyncTransport? syncTransport;
+
+  /// Device ID used for demo/injected sync orchestration.
+  final String syncDeviceId;
+
   final String title;
+
+  @visibleForTesting
+  static Future<void> seedDemoSessions(SessionRepository repository) {
+    return _seedDemoSessions(repository);
+  }
 
   @override
   State<SyncCenterScreen> createState() => _SyncCenterScreenState();
@@ -28,19 +54,74 @@ class SyncCenterScreen extends StatefulWidget {
 class _SyncCenterScreenState extends State<SyncCenterScreen> {
   late final SessionRepository _repository;
   late Future<List<Session>> _sessionsFuture;
+  SessionSyncOrchestrator? _orchestrator;
+  SyncTransport? _transport;
+  bool _syncInProgress = false;
+  String? _syncStatus;
+  String? _syncedSessionId;
 
   @override
   void initState() {
     super.initState();
     _repository = widget.sessionRepository ?? InMemorySessionRepository();
+    _configureSyncDependencies();
     _sessionsFuture = _loadSessions();
+  }
+
+  void _configureSyncDependencies() {
+    if (widget.syncOrchestrator != null) {
+      _orchestrator = widget.syncOrchestrator;
+      _transport = widget.syncTransport;
+      return;
+    }
+
+    // Default demo flow: wire mock transport + orchestrator behind injected
+    // repository boundaries. Injected-repo tests keep stub behavior unless
+    // they explicitly provide sync dependencies.
+    if (widget.sessionRepository == null) {
+      final transport = widget.syncTransport ??
+          MockSyncTransport(deviceId: widget.syncDeviceId);
+      _transport = transport;
+      _orchestrator = SessionSyncOrchestrator(
+        deviceId: widget.syncDeviceId,
+        transport: transport,
+        repository: _repository,
+      );
+      return;
+    }
+
+    if (widget.syncTransport != null) {
+      _transport = widget.syncTransport;
+      _orchestrator = SessionSyncOrchestrator(
+        deviceId: widget.syncDeviceId,
+        transport: widget.syncTransport!,
+        repository: _repository,
+      );
+    }
   }
 
   Future<List<Session>> _loadSessions() async {
     if (widget.sessionRepository == null) {
       await _seedDemoSessions(_repository);
+      _seedDemoTransport();
     }
     return _repository.listSessions();
+  }
+
+  void _seedDemoTransport() {
+    final transport = _transport;
+    if (transport is! MockSyncTransport) return;
+    // Local demo: session-002 has transferable artifact chunks; session-001 is
+    // already committed.
+    if (transport.chunksForSession('session-002').isEmpty) {
+      transport.setSessionArtifactAsChunks(
+        'session-002',
+        artifactBytes: Uint8List.fromList(
+          List<int>.generate(192, (i) => i % 256),
+        ),
+        chunkSize: 64,
+      );
+    }
   }
 
   Future<void> _refresh() async {
@@ -50,6 +131,101 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
     await _sessionsFuture;
   }
 
+  Future<void> _runDemoSync(Session session) async {
+    final orchestrator = _orchestrator;
+    final transport = _transport;
+    if (orchestrator == null || transport == null) return;
+
+    setState(() {
+      _syncInProgress = true;
+      _syncStatus = 'Syncing ${session.sessionUuid}...';
+    });
+    try {
+      final chunks = transport is MockSyncTransport
+          ? transport.chunksForSession(session.sessionUuid)
+          : const <dynamic>[];
+      final totalChunks = chunks.isNotEmpty ? chunks.length : 1;
+      if (transport is MockSyncTransport &&
+          transport.chunksForSession(session.sessionUuid).isEmpty) {
+        transport.setSessionArtifactAsChunks(
+          session.sessionUuid,
+          artifactBytes: Uint8List.fromList(
+            List<int>.generate(128, (i) => (i * 7) % 256),
+          ),
+          chunkSize: 64,
+        );
+      }
+      final effectiveTotalChunks = transport is MockSyncTransport
+          ? transport.chunksForSession(session.sessionUuid).length
+          : totalChunks;
+
+      // Reset orchestrator for a fresh demo run when it is already terminal.
+      if (orchestrator.stateMachine.state == SyncState.deleted ||
+          orchestrator.stateMachine.state == SyncState.synced ||
+          orchestrator.stateMachine.state == SyncState.failedTerminal) {
+        _orchestrator = SessionSyncOrchestrator(
+          deviceId: widget.syncDeviceId,
+          transport: transport,
+          repository: _repository,
+        );
+      }
+      final activeOrchestrator = _orchestrator!;
+
+      await activeOrchestrator.startOrResumeTransfer(
+        sessionId: session.sessionUuid,
+        totalChunks: effectiveTotalChunks,
+        sessionMetadata: session,
+        rawArtifactPathOrRef: 'demo/${session.sessionUuid}.bin',
+      );
+
+      if (activeOrchestrator.stateMachine.state ==
+          SyncState.awaitingDeviceAck) {
+        await activeOrchestrator.acknowledgeCommitted(session.sessionUuid);
+      }
+      _syncedSessionId = session.sessionUuid;
+
+      final committed = Session(
+        sessionUuid: session.sessionUuid,
+        deviceId: session.deviceId,
+        playerId: session.playerId,
+        setupId: session.setupId,
+        sport: session.sport,
+        startMonoMs: session.startMonoMs,
+        endMonoMs: session.endMonoMs,
+        wallClockAnchor: session.wallClockAnchor,
+        firmwareVersion: session.firmwareVersion,
+        protocolVersion: session.protocolVersion,
+        schemaVersion: session.schemaVersion,
+        eventCount: session.eventCount,
+        expectedBytes: session.expectedBytes,
+        digest: session.digest,
+        integrityStatus: 'verified',
+        syncState: SessionSyncState.committed,
+        overflowIncompleteFlags: session.overflowIncompleteFlags,
+        sensorConfig: session.sensorConfig,
+        qualitySummary: session.qualitySummary,
+      );
+      await _repository.saveCommittedSession(committed);
+      if (!mounted) return;
+      setState(() {
+        _syncStatus =
+            'Synced ${session.sessionUuid} (${activeOrchestrator.stateMachine.state.name}).';
+        _sessionsFuture = _repository.listSessions();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _syncStatus = 'Sync failed for ${session.sessionUuid}: $e';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncInProgress = false;
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -57,7 +233,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         title: Text(widget.title),
         actions: [
           IconButton(
-            onPressed: _refresh,
+            onPressed: _syncInProgress ? null : _refresh,
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh sessions',
           ),
@@ -85,14 +261,101 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
           }
           return ListView.separated(
             padding: const EdgeInsets.all(16),
-            itemCount: sessions.length + 1,
+            itemCount: sessions.length + 1 + (_syncStatus == null ? 0 : 1),
             separatorBuilder: (_, _) => const SizedBox(height: 12),
             itemBuilder: (context, index) {
-              if (index == 0) {
-                return const _SyncCenterNotice();
+              var cursor = 0;
+              if (index == cursor) {
+                return _SyncCenterNotice(syncStatus: _syncStatus);
               }
-              final session = sessions[index - 1];
-              return _SessionSyncCard(session: session);
+              cursor++;
+              if (_syncStatus != null) {
+                if (index == cursor) {
+                  return _SyncStatusCard(status: _syncStatus!);
+                }
+                cursor++;
+              }
+              final session = sessions[index - cursor];
+              return _SessionSyncCard(
+                session: session,
+                canSync: !_syncInProgress &&
+                    _orchestrator != null &&
+                    session.syncState != SessionSyncState.committed &&
+                    session.syncState != SessionSyncState.deleted,
+                canDeleteDeviceCopy: !_syncInProgress &&
+                    _orchestrator != null &&
+                    session.syncState == SessionSyncState.committed &&
+                    _syncedSessionId == session.sessionUuid &&
+                    _orchestrator!.stateMachine.state == SyncState.synced,
+                onSync: () => _runDemoSync(session),
+                onViewReport: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SessionReportScreen(
+                        sessionUuid: session.sessionUuid,
+                        sessionRepository: _repository,
+                      ),
+                    ),
+                  );
+                },
+                onDeleteDeviceCopy: () async {
+                  final orchestrator = _orchestrator;
+                  if (orchestrator == null ||
+                      orchestrator.stateMachine.state != SyncState.synced ||
+                      _syncedSessionId != session.sessionUuid) {
+                    return;
+                  }
+                  setState(() {
+                    _syncInProgress = true;
+                    _syncStatus =
+                        'Deleting device copy for ${session.sessionUuid}...';
+                  });
+                  try {
+                    await orchestrator
+                        .deleteDeviceCopyAfterSync(session.sessionUuid);
+                    final deleted = Session(
+                      sessionUuid: session.sessionUuid,
+                      deviceId: session.deviceId,
+                      playerId: session.playerId,
+                      setupId: session.setupId,
+                      sport: session.sport,
+                      startMonoMs: session.startMonoMs,
+                      endMonoMs: session.endMonoMs,
+                      wallClockAnchor: session.wallClockAnchor,
+                      firmwareVersion: session.firmwareVersion,
+                      protocolVersion: session.protocolVersion,
+                      schemaVersion: session.schemaVersion,
+                      eventCount: session.eventCount,
+                      expectedBytes: session.expectedBytes,
+                      digest: session.digest,
+                      integrityStatus: session.integrityStatus,
+                      syncState: SessionSyncState.deleted,
+                      overflowIncompleteFlags: session.overflowIncompleteFlags,
+                      sensorConfig: session.sensorConfig,
+                      qualitySummary: session.qualitySummary,
+                    );
+                    await _repository.saveCommittedSession(deleted);
+                    if (!mounted) return;
+                    setState(() {
+                      _syncStatus =
+                          'Device copy deleted for ${session.sessionUuid}.';
+                      _sessionsFuture = _repository.listSessions();
+                    });
+                  } catch (e) {
+                    if (!mounted) return;
+                    setState(() {
+                      _syncStatus =
+                          'Delete failed for ${session.sessionUuid}: $e';
+                    });
+                  } finally {
+                    if (mounted) {
+                      setState(() {
+                        _syncInProgress = false;
+                      });
+                    }
+                  }
+                },
+              );
             },
           );
         },
@@ -102,7 +365,9 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
 }
 
 class _SyncCenterNotice extends StatelessWidget {
-  const _SyncCenterNotice();
+  const _SyncCenterNotice({this.syncStatus});
+
+  final String? syncStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -111,7 +376,8 @@ class _SyncCenterNotice extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Text(
           'States shown distinctly: transferred, verified, committed, deleted. '
-          'Device copy can be deleted only after verified durable commit and ACK.',
+          'Device copy can be deleted only after verified durable commit and ACK.'
+          '${syncStatus == null ? '' : ' Demo sync is wired through injected dependencies.'}',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
       ),
@@ -119,15 +385,42 @@ class _SyncCenterNotice extends StatelessWidget {
   }
 }
 
-class _SessionSyncCard extends StatelessWidget {
-  const _SessionSyncCard({required this.session});
+class _SyncStatusCard extends StatelessWidget {
+  const _SyncStatusCard({required this.status});
 
-  final Session session;
+  final String status;
 
   @override
   Widget build(BuildContext context) {
-    final canDeleteDeviceCopy = session.syncState == SessionSyncState.committed ||
-        session.syncState == SessionSyncState.deleted;
+    return Card(
+      key: const Key('sync-status-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(status),
+      ),
+    );
+  }
+}
+
+class _SessionSyncCard extends StatelessWidget {
+  const _SessionSyncCard({
+    required this.session,
+    required this.canSync,
+    required this.canDeleteDeviceCopy,
+    required this.onSync,
+    required this.onViewReport,
+    required this.onDeleteDeviceCopy,
+  });
+
+  final Session session;
+  final bool canSync;
+  final bool canDeleteDeviceCopy;
+  final VoidCallback onSync;
+  final VoidCallback onViewReport;
+  final VoidCallback onDeleteDeviceCopy;
+
+  @override
+  Widget build(BuildContext context) {
     return Card(
       key: ValueKey<String>('session-${session.sessionUuid}'),
       child: Padding(
@@ -144,19 +437,27 @@ class _SessionSyncCard extends StatelessWidget {
             _LabelValue(label: 'Sport', value: session.sport),
             _LabelValue(label: 'Events', value: '${session.eventCount}'),
             _LabelValue(label: 'Integrity', value: session.integrityStatus),
-            _LabelValue(label: 'Sync state', value: _syncStateLabel(session.syncState)),
+            _LabelValue(
+              label: 'Sync state',
+              value: _syncStateLabel(session.syncState),
+            ),
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: null,
+                  onPressed: canSync ? onSync : null,
                   icon: const Icon(Icons.sync),
-                  label: const Text('Resume (stub)'),
+                  label: const Text('Sync session'),
                 ),
                 OutlinedButton.icon(
-                  onPressed: canDeleteDeviceCopy ? null : null,
+                  onPressed: onViewReport,
+                  icon: const Icon(Icons.assessment_outlined),
+                  label: const Text('View report'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: canDeleteDeviceCopy ? onDeleteDeviceCopy : null,
                   icon: const Icon(Icons.delete_outline),
                   label: Text(
                     session.syncState == SessionSyncState.deleted
