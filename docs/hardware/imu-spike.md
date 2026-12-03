@@ -39,8 +39,9 @@ Motion response observed during capture (samples ~364-373): accel/gyro changed s
 ## ODR/range/config (current probe)
 
 - **Serial print rate:** ~20Hz (`window_hz` in STATUS), controlled by 50ms delay in probe loop. This is **not** the IMU ODR.
-- **IMU ODR/range:** library defaults from `Seeed_Arduino_LSM6DS3` / `LSM6DS3::begin()`; **not yet explicitly read back or pinned**. Phase 0 must record actual configured accel/gyro ODR and full-scale ranges before event detection.
-- **Saturation:** max abs values tracked in STATUS window; no explicit saturation threshold/flagging against configured full-scale yet.
+- **IMU ODR/range readback:** probe now reads `CTRL1_XL`/`CTRL2_G` at boot and reports decoded accel/gyro ODR+FS in boot banner and STATUS (`accel_cfg`, `gyro_cfg`). Decode is best-effort; verify against LSM6DS3 datasheet and actual library configuration.
+- **Saturation:** STATUS tracks `satA/satG` counters using **assumed** FS (`2g/245dps`) until actual FS readback is validated and thresholds are pinned.
+- **Next:** configure explicit ODR/FS for swing capture (target >=400Hz evaluation), validate saturation against actual FS, and record register snapshots in evidence log.
 
 ## Risks/notes
 

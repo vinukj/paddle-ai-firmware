@@ -21,6 +21,63 @@ static uint32_t gyroSatCount = 0;
 static constexpr float ASSUMED_ACCEL_FS_G = 2.0f;
 static constexpr float ASSUMED_GYRO_FS_DPS = 245.0f;
 
+// Phase 0 readback (verify against datasheet/library config).
+static uint8_t ctrl1Xl = 0;
+static uint8_t ctrl2G = 0;
+static bool configReadOk = false;
+
+static const char *decodeAccelOdr(uint8_t reg) {
+  switch ((reg >> 4) & 0x0F) {
+    case 0x0: return "power-down";
+    case 0x1: return "12.5Hz?";
+    case 0x2: return "26Hz?";
+    case 0x3: return "52Hz";
+    case 0x4: return "104Hz";
+    case 0x5: return "208Hz";
+    case 0x6: return "416Hz";
+    case 0x7: return "833Hz";
+    case 0x8: return "1.66kHz";
+    case 0x9: return "3.33kHz";
+    case 0xA: return "6.66kHz";
+    default: return "unknown";
+  }
+}
+
+static const char *decodeAccelFs(uint8_t reg) {
+  switch ((reg >> 2) & 0x03) {
+    case 0x0: return "2g";
+    case 0x1: return "16g";
+    case 0x2: return "4g";
+    case 0x3: return "8g";
+    default: return "unknown";
+  }
+}
+
+static const char *decodeGyroOdr(uint8_t reg) {
+  switch ((reg >> 4) & 0x0F) {
+    case 0x0: return "power-down";
+    case 0x1: return "12.5Hz?";
+    case 0x2: return "26Hz?";
+    case 0x3: return "52Hz";
+    case 0x4: return "104Hz";
+    case 0x5: return "208Hz";
+    case 0x6: return "416Hz";
+    case 0x7: return "833Hz";
+    case 0x8: return "1.66kHz";
+    default: return "unknown";
+  }
+}
+
+static const char *decodeGyroFs(uint8_t reg) {
+  switch ((reg >> 2) & 0x03) {
+    case 0x0: return "245dps";
+    case 0x1: return "500dps";
+    case 0x2: return "1000dps";
+    case 0x3: return "2000dps";
+    default: return "unknown";
+  }
+}
+
 void printChipInfo() {
   Serial.println("==========================================");
   Serial.println("   Seeed XIAO nRF52840 Sense - IMU Probe  ");
@@ -68,6 +125,14 @@ void printImuStatus() {
   Serial.print(readResult, HEX);
   Serial.println(")");
   Serial.println("Expected WHO_AM_I: 0x69 (LSM6DS3) or 0x6A (LSM6DS3-C/TR-C variant, verify datasheet)");
+  Serial.print("CTRL1_XL=0x"); Serial.print(ctrl1Xl, HEX);
+  Serial.print(" accel_odr="); Serial.print(decodeAccelOdr(ctrl1Xl));
+  Serial.print(" accel_fs="); Serial.print(decodeAccelFs(ctrl1Xl));
+  Serial.print(" configReadOk="); Serial.println(configReadOk ? "yes" : "no");
+  Serial.print("CTRL2_G=0x"); Serial.print(ctrl2G, HEX);
+  Serial.print(" gyro_odr="); Serial.print(decodeGyroOdr(ctrl2G));
+  Serial.print(" gyro_fs="); Serial.println(decodeGyroFs(ctrl2G));
+  Serial.println("NOTE: ODR/FS decode is best-effort; verify against LSM6DS3 datasheet and library config.");
   Serial.println("Reading: accel(g), gyro(dps), temp(C)");
   Serial.println("Columns: ms,count,ax,ay,az,gx,gy,gz,tempC");
 }
@@ -89,8 +154,12 @@ void setup() {
   Wire.begin();
   if (imu.begin() == 0) {
     imuOk = true;
+    uint16_t r1 = imu.readRegister(&ctrl1Xl, LSM6DS3_ACC_GYRO_CTRL1_XL);
+    uint16_t r2 = imu.readRegister(&ctrl2G, LSM6DS3_ACC_GYRO_CTRL2_G);
+    configReadOk = (r1 == 0 && r2 == 0);
   } else {
     imuOk = false;
+    configReadOk = false;
   }
   printImuStatus();
 }
@@ -165,7 +234,10 @@ void loop() {
     Serial.print(",satG="); Serial.print(gyroSatCount);
     Serial.print(",fsA="); Serial.print(ASSUMED_ACCEL_FS_G, 0);
     Serial.print("g?,fsG="); Serial.print(ASSUMED_GYRO_FS_DPS, 0);
-    Serial.println("dps?");
+    Serial.print("dps?,ctrl1xl=0x"); Serial.print(ctrl1Xl, HEX);
+    Serial.print(",ctrl2g=0x"); Serial.print(ctrl2G, HEX);
+    Serial.print(",accel_cfg="); Serial.print(decodeAccelOdr(ctrl1Xl)); Serial.print('/'); Serial.print(decodeAccelFs(ctrl1Xl));
+    Serial.print(",gyro_cfg="); Serial.print(decodeGyroOdr(ctrl2G)); Serial.print('/'); Serial.println(decodeGyroFs(ctrl2G));
     lastStatusMs = now;
   }
 }
