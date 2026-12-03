@@ -28,6 +28,25 @@ typedef struct {
 
 static paddle_ble_state_t g_ble;
 
+// Draft GATT service descriptor placeholder. UUIDs/properties/sizes are TBD.
+// TODO(Phase 2): finalize characteristic properties, security, MTU, and payload
+// encoding in protocol/ before wiring to a real GATT stack.
+static const paddle_ble_gatt_char_desc_t g_paddle_gatt_chars[] = {
+    {PADDLE_BLE_UUID_CHAR_DEVICE_INFO,      PADDLE_BLE_GATT_PROP_READ,                PADDLE_BLE_DEVICE_INFO_SERIALIZED_MAX},
+    {PADDLE_BLE_UUID_CHAR_SESSION_INDEX,    PADDLE_BLE_GATT_PROP_READ | PADDLE_BLE_GATT_PROP_NOTIFY, PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX},
+    {PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, PADDLE_BLE_GATT_PROP_WRITE | PADDLE_BLE_GATT_PROP_NOTIFY, 32u},
+    {PADDLE_BLE_UUID_CHAR_DATA_CHUNK,       PADDLE_BLE_GATT_PROP_NOTIFY,              244u /* TODO: derive from negotiated MTU */},
+    {PADDLE_BLE_UUID_CHAR_STATUS_ERROR,     PADDLE_BLE_GATT_PROP_READ | PADDLE_BLE_GATT_PROP_NOTIFY, 32u},
+};
+
+static const paddle_ble_gatt_service_desc_t g_paddle_gatt_service = {
+    PADDLE_BLE_UUID_SERVICE_PADDLE,
+    g_paddle_gatt_chars,
+    sizeof(g_paddle_gatt_chars) / sizeof(g_paddle_gatt_chars[0]),
+};
+
+static bool g_gatt_service_initialized = false;
+
 static void set_default_device_info(paddle_ble_device_info_t *info) {
     if (!info) return;
     memset(info, 0, sizeof(*info));
@@ -50,6 +69,8 @@ static void set_default_session_index(paddle_ble_session_index_t *index) {
     // TODO(Phase 1/2): populate from journal/session metadata. Sessions must be
     // immutable/addressable by sequence/range for resumable sync.
     index->total_sessions = 0;
+    index->newest_sequence_hint = 0;
+    index->oldest_index = 0;
     index->entry_count = 0;
 }
 
@@ -61,6 +82,54 @@ static void set_default_transfer_status(paddle_ble_transfer_status_t *status) {
     status->resume_cursor = 0;
     status->expected_bytes = 0;
     status->transferred_bytes = 0;
+}
+
+const paddle_ble_gatt_service_desc_t *paddle_ble_gatt_get_service_desc(void) {
+    return &g_paddle_gatt_service;
+}
+
+int paddle_ble_gatt_service_init(void) {
+    // TODO(Phase 0/2 BLE spike): register service/characteristics with selected
+    // BLE stack. Keep registration deterministic and non-blocking; do not touch
+    // IMU sampling, PDM, or flash journal paths.
+    g_gatt_service_initialized = true;
+    return 0;
+}
+
+int paddle_ble_gatt_poll(void) {
+    if (!g_ble.initialized || !g_gatt_service_initialized) {
+        return -1;
+    }
+
+    // TODO(Phase 2): dispatch GATT events/notifications in bounded, non-blocking
+    // slices. Never block sensor acquisition or journal commits.
+    return 0;
+}
+
+int paddle_ble_get_session_index_page(const paddle_ble_session_index_query_t *query,
+                                      paddle_ble_session_index_page_t *out) {
+    if (!out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+
+    if (!g_ble.initialized || !query) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+
+    // TODO(Phase 2): serve from journal-backed session metadata. Validate query
+    // bounds, apply include_synced filter, and return stable paged snapshots.
+    if (query->max_entries > PADDLE_BLE_MAX_SESSION_INDEX) {
+        g_ble.last_error = PADDLE_BLE_ERR_OUT_OF_RANGE;
+        return -1;
+    }
+
+    out->total_sessions = g_ble.session_index.total_sessions;
+    out->offset = query->requested_offset;
+    out->entry_count = 0;
+    out->has_more = false;
+    return 0;
 }
 
 int paddle_ble_init(void) {
@@ -76,6 +145,8 @@ int paddle_ble_init(void) {
     g_ble.connected = false;
     g_ble.mtu = 0;
     g_ble.last_error = PADDLE_BLE_ERR_NONE;
+    g_gatt_service_initialized = false;
+    (void)paddle_ble_gatt_service_init();
     return 0;
 }
 
@@ -114,6 +185,7 @@ int paddle_ble_poll(void) {
     // - never mark synced/deleted until phone commits and ACKs
     // - validate all lengths/offsets/counts before allocation/copy
     // - keep source data until explicit user-authorized delete
+    (void)paddle_ble_gatt_poll();
     return 0;
 }
 
@@ -139,4 +211,62 @@ void paddle_ble_get_session_index(paddle_ble_session_index_t *out) {
 void paddle_ble_get_transfer_status(paddle_ble_transfer_status_t *out) {
     if (!out) return;
     *out = g_ble.transfer_status;
+}
+
+int paddle_ble_get_session_index_page(const paddle_ble_session_index_query_t *query,
+                                      paddle_ble_session_index_page_t *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (!g_ble.initialized || !query) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+    // DRAFT: snapshot paging over in-memory index. TODO(Phase 2): back by
+    // journal metadata with stable ordering, filtering, and bounds checks.
+    uint16_t offset = query->requested_offset;
+    uint16_t max_entries = query->max_entries;
+    if (max_entries > PADDLE_BLE_MAX_SESSION_INDEX) max_entries = PADDLE_BLE_MAX_SESSION_INDEX;
+    out->total_sessions = g_ble.session_index.total_sessions;
+    out->offset = offset;
+    if (offset >= g_ble.session_index.entry_count) {
+        out->entry_count = 0;
+        out->has_more = false;
+        return 0;
+    }
+    uint16_t remaining = (uint16_t)(g_ble.session_index.entry_count - offset);
+    uint16_t count = remaining < max_entries ? remaining : max_entries;
+    for (uint16_t i = 0; i < count; ++i) {
+        out->entries[i] = g_ble.session_index.entries[offset + i];
+    }
+    out->entry_count = count;
+    out->has_more = (uint16_t)(offset + count) < g_ble.session_index.entry_count;
+    return 0;
+}
+
+const paddle_ble_gatt_service_desc_t *paddle_ble_gatt_get_service_desc(void) {
+    return &g_paddle_gatt_service;
+}
+
+int paddle_ble_gatt_service_init(void) {
+    if (!g_ble.initialized) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+    if (g_gatt_service_initialized) {
+        return 0;
+    }
+    // TODO(Phase 0 BLE spike): register service/characteristics with selected
+    // stack (Adafruit Bluefruit nRF52 or ArduinoBLE). Must be non-blocking.
+    g_gatt_service_initialized = true;
+    return 0;
+}
+
+int paddle_ble_gatt_poll(void) {
+    if (!g_ble.initialized) {
+        return -1;
+    }
+    // TODO(Phase 2): process GATT notifications/indications/writes in a
+    // non-blocking manner. Never perform flash/sensor work here.
+    (void)g_gatt_service_initialized;
+    return 0;
 }

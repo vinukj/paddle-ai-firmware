@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "firmware/protocol/candidate_event_v0.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -34,6 +36,9 @@ typedef struct {
 paddle_journal_status_t paddle_journal_init(void);
 // Append an encoded event record (immutable once committed).
 paddle_journal_status_t paddle_journal_append_event(const uint8_t *record, size_t len);
+// DRAFT/TBD: encode candidate_event_v0 (CRC-16 placeholder, NOT protocol-final)
+// and append the 64-byte record through the journal append path.
+paddle_journal_status_t paddle_journal_append_candidate_event_v0(const paddle_candidate_event_v0_t *ev);
 // Persist checkpoint/trailer metadata.
 paddle_journal_status_t paddle_journal_checkpoint(void);
 // Get current journal info for BLE session index / diagnostics.

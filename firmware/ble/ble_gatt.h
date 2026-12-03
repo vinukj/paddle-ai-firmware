@@ -34,6 +34,32 @@ extern "C" {
 // security requirements, MTU/chunk behavior, and error codes in protocol/.
 
 // ---------------------------------------------------------------------------
+// GATT service placeholders (non-blocking, stack-agnostic).
+// ---------------------------------------------------------------------------
+
+typedef enum {
+    PADDLE_BLE_GATT_PROP_READ   = 1u << 0,
+    PADDLE_BLE_GATT_PROP_WRITE  = 1u << 1,
+    PADDLE_BLE_GATT_PROP_NOTIFY = 1u << 2,
+    PADDLE_BLE_GATT_PROP_INDICATE = 1u << 3,
+} paddle_ble_gatt_prop_t;
+
+typedef struct {
+    const char *uuid;       // draft UUID string placeholder; binary UUID TBD
+    uint32_t properties;    // bitset of paddle_ble_gatt_prop_t
+    uint16_t max_len;       // max encoded payload size; 0 = TBD
+} paddle_ble_gatt_char_desc_t;
+
+typedef struct {
+    const char *service_uuid;
+    const paddle_ble_gatt_char_desc_t *chars;
+    size_t char_count;
+} paddle_ble_gatt_service_desc_t;
+
+// TODO(Phase 2): replace string UUIDs with stack-native binary UUIDs once stack
+// is selected. Keep descriptors const/static so registration is non-blocking.
+
+// ---------------------------------------------------------------------------
 // Device information skeleton (§6: hardware/firmware/protocol/schema versions,
 // battery and capabilities).
 // ---------------------------------------------------------------------------
@@ -41,6 +67,19 @@ extern "C" {
 #define PADDLE_BLE_DEVICE_ID_LEN       8
 #define PADDLE_BLE_FW_VERSION_LEN      16
 #define PADDLE_BLE_HW_REV_LEN          16
+
+// Capability flag placeholders (draft; freeze bit assignments in protocol/).
+#define PADDLE_BLE_CAP_IMU             (1u << 0)
+#define PADDLE_BLE_CAP_PDM             (1u << 1)
+#define PADDLE_BLE_CAP_FLASH_JOURNAL   (1u << 2)
+#define PADDLE_BLE_CAP_BLE_SYNC        (1u << 3)
+#define PADDLE_BLE_CAP_RESUME_CURSOR   (1u << 4)
+// TODO(protocol): add battery, clock, compression, auth/bonding capability bits.
+
+#define PADDLE_BLE_DEVICE_INFO_SERIALIZED_MAX 64u
+// TODO(protocol/serialization): define fixed byte layout, endianness, string
+// encoding/padding, and versioning for device info reads. Do not serialize
+// pointers or rely on struct packing across compilers.
 
 typedef struct {
     uint8_t device_id[PADDLE_BLE_DEVICE_ID_LEN]; // stable device identifier (TBD source)
@@ -63,6 +102,12 @@ typedef struct {
 #define PADDLE_BLE_SESSION_ID_LEN      16  // UUID/opaque ID bytes, TBD
 #define PADDLE_BLE_SESSION_DIGEST_LEN  16  // truncated digest/CRC placeholder, TBD
 #define PADDLE_BLE_MAX_SESSION_INDEX   8   // small fixed stub limit; real value TBD
+
+#define PADDLE_BLE_SESSION_INDEX_ENTRY_SERIALIZED_MAX 96u
+#define PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX  512u
+// TODO(protocol/serialization): define fixed byte layout and endianness for
+// session index entries/pages. Include explicit length fields and bounds checks
+// before parsing/copying. Never trust caller-supplied lengths.
 
 typedef enum {
     PADDLE_BLE_SESSION_STATE_UNKNOWN = 0,
@@ -87,12 +132,30 @@ typedef struct {
 
 typedef struct {
     uint16_t total_sessions;
-    uint16_t entry_count;         // entries populated in this snapshot
+    uint16_t newest_sequence_hint; // 0 when unknown; helps client detect changes
+    uint16_t oldest_index;         // snapshot window start in full index
+    uint16_t entry_count;          // entries populated in this snapshot
     paddle_ble_session_index_entry_t entries[PADDLE_BLE_MAX_SESSION_INDEX];
 } paddle_ble_session_index_t;
 
+typedef struct {
+    uint16_t requested_offset;     // index into full session list, not byte offset
+    uint16_t max_entries;          // bounded by PADDLE_BLE_MAX_SESSION_INDEX
+    bool include_synced;           // TODO(protocol): define filter semantics
+} paddle_ble_session_index_query_t;
+
+typedef struct {
+    uint16_t total_sessions;
+    uint16_t offset;
+    uint16_t entry_count;
+    bool has_more;
+    paddle_ble_session_index_entry_t entries[PADDLE_BLE_MAX_SESSION_INDEX];
+} paddle_ble_session_index_page_t;
+
 // TODO(Phase 1/2): back session index by journal metadata; support paging/range
 // requests; define digest algorithm and immutable session byte layout.
+// TODO(protocol/serialization): add explicit session index entry/page serializers
+// and parsers with version tags, field sizes, and CRC/checksum as needed.
 
 // ---------------------------------------------------------------------------
 // Transfer/status skeletons (§6: transfer control, chunked data, status/errors).

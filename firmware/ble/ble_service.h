@@ -44,6 +44,19 @@ void paddle_ble_get_device_info(paddle_ble_device_info_t *out);
 void paddle_ble_get_session_index(paddle_ble_session_index_t *out);
 void paddle_ble_get_transfer_status(paddle_ble_transfer_status_t *out);
 
+// Session index paging placeholder (non-blocking). Returns 0 on success, -1 on
+// invalid args/uninitialized state. Page is zeroed on error.
+// TODO(Phase 2): back by journal metadata; enforce bounds and stable ordering.
+int paddle_ble_get_session_index_page(const paddle_ble_session_index_query_t *query,
+                                      paddle_ble_session_index_page_t *out);
+
+// Non-blocking GATT service placeholders. Real stack registration/callback
+// dispatch must not block IMU acquisition or journal commits.
+// TODO(Phase 0 BLE spike): bind these to selected stack's GATT server.
+const paddle_ble_gatt_service_desc_t *paddle_ble_gatt_get_service_desc(void);
+int paddle_ble_gatt_service_init(void); // idempotent; may be called by paddle_ble_init
+int paddle_ble_gatt_poll(void);         // non-blocking GATT event/notify placeholder
+
 #ifdef __cplusplus
 }
 #endif

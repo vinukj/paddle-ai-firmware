@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'sync_center_screen.dart';
+
 /// Temporary scaffold home. Replace with onboarding/sync/report navigation.
 ///
 /// Planned MVP screens (§7): Onboarding/Device Setup, Session Status,
@@ -13,24 +15,42 @@ class ScaffoldHomeScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('Paddle MVP Scaffold')),
       body: ListView(
         padding: const EdgeInsets.all(16),
-        children: const [
-          _StatusCard(
+        children: [
+          const _StatusCard(
             title: 'Scaffold status',
             body:
                 'Initial Flutter architecture stubs are in place. BLE, DB, ML, '
                 'charts, and state-management packages are intentionally not '
                 'locked until physical-device spikes validate them.',
           ),
-          SizedBox(height: 12),
-          _StatusCard(
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.sync),
+              title: const Text('Sync Center'),
+              subtitle: const Text(
+                'View session sync states backed by local persistence boundary.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SyncCenterScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          const _StatusCard(
             title: 'Next milestones',
             body:
                 'M0: mobile/BLE spike on physical Android+iOS. M1: protocol '
                 'golden vectors + decoder + local DB. M2: resumable BLE sync. '
                 'M3: deterministic session report. M4: classification pilot hook.',
           ),
-          SizedBox(height: 12),
-          _StatusCard(
+          const SizedBox(height: 12),
+          const _StatusCard(
             title: 'Guardrails',
             body:
                 'No device delete before verified durable commit + ACK. No raw '

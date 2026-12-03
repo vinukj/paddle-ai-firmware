@@ -13,6 +13,13 @@ static uint32_t windowSampleCount = 0;
 static uint32_t windowStartMs = 0;
 static float maxAbsAx = 0, maxAbsAy = 0, maxAbsAz = 0;
 static float maxAbsGx = 0, maxAbsGy = 0, maxAbsGz = 0;
+static uint32_t accelSatCount = 0;
+static uint32_t gyroSatCount = 0;
+
+// ASSUMED library defaults - verify on hardware before trusting for events.
+// Common LSM6DS3 Arduino defaults: accel ±2g, gyro ±245 dps.
+static constexpr float ASSUMED_ACCEL_FS_G = 2.0f;
+static constexpr float ASSUMED_GYRO_FS_DPS = 245.0f;
 
 void printChipInfo() {
   Serial.println("==========================================");
@@ -128,6 +135,9 @@ void loop() {
   if (fabs(gy) > maxAbsGy) maxAbsGy = fabs(gy);
   if (fabs(gz) > maxAbsGz) maxAbsGz = fabs(gz);
 
+  if (fabs(ax) >= ASSUMED_ACCEL_FS_G || fabs(ay) >= ASSUMED_ACCEL_FS_G || fabs(az) >= ASSUMED_ACCEL_FS_G) accelSatCount++;
+  if (fabs(gx) >= ASSUMED_GYRO_FS_DPS || fabs(gy) >= ASSUMED_GYRO_FS_DPS || fabs(gz) >= ASSUMED_GYRO_FS_DPS) gyroSatCount++;
+
   Serial.print(now);
   Serial.print(',');
   Serial.print(sampleCount);
@@ -150,7 +160,12 @@ void loop() {
     Serial.print(",samples="); Serial.print(sampleCount);
     Serial.print(",window_hz="); Serial.print(hz, 2);
     Serial.print(",maxAbsA="); Serial.print(maxAbsAx, 3); Serial.print('|'); Serial.print(maxAbsAy, 3); Serial.print('|'); Serial.print(maxAbsAz, 3);
-    Serial.print(",maxAbsG="); Serial.print(maxAbsGx, 2); Serial.print('|'); Serial.print(maxAbsGy, 2); Serial.print('|'); Serial.println(maxAbsGz, 2);
+    Serial.print(",maxAbsG="); Serial.print(maxAbsGx, 2); Serial.print('|'); Serial.print(maxAbsGy, 2); Serial.print('|'); Serial.print(maxAbsGz, 2);
+    Serial.print(",satA="); Serial.print(accelSatCount);
+    Serial.print(",satG="); Serial.print(gyroSatCount);
+    Serial.print(",fsA="); Serial.print(ASSUMED_ACCEL_FS_G, 0);
+    Serial.print("g?,fsG="); Serial.print(ASSUMED_GYRO_FS_DPS, 0);
+    Serial.println("dps?");
     lastStatusMs = now;
   }
 }

@@ -18,6 +18,8 @@
 
 #include <string.h>
 
+#include "firmware/protocol/candidate_event_v0.h"
+
 /* RAM-backed store (draft). */
 #ifndef PADDLE_JOURNAL_RAM_SIZE
 #define PADDLE_JOURNAL_RAM_SIZE (64U * 1024U) /* 64 KiB draft */
@@ -228,6 +230,27 @@ paddle_journal_status_t paddle_journal_append_event(const uint8_t *record, size_
     s_dirty = true;
 
     return PADDLE_JOURNAL_OK;
+}
+
+paddle_journal_status_t paddle_journal_append_candidate_event_v0(const paddle_candidate_event_v0_t *ev) {
+    /* DRAFT/TBD: wires candidate_event_v0 codec (encode + CRC-16 placeholder)
+     * into the journal append path. CRC parameters are NOT protocol-final. */
+    if (ev == NULL) {
+        return PADDLE_JOURNAL_ERR_INVALID;
+    }
+
+    uint8_t record[PADDLE_CE_V0_SIZE];
+    if (paddle_candidate_event_v0_encode(record, ev) != 0) {
+        return PADDLE_JOURNAL_ERR_INVALID;
+    }
+
+    /* Validation: CRC placeholder must verify before append (TBD final CRC). */
+    int crc_ok = paddle_candidate_event_v0_verify_crc_placeholder(record);
+    if (crc_ok != 1) {
+        return PADDLE_JOURNAL_ERR_CORRUPT;
+    }
+
+    return paddle_journal_append_event(record, PADDLE_CE_V0_SIZE);
 }
 
 paddle_journal_status_t paddle_journal_checkpoint(void) {
