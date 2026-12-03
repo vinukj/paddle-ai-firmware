@@ -30,11 +30,17 @@ Motion response observed during capture (samples ~364-373): accel/gyro changed s
 
 - [x] WHO_AM_I read/printed at boot and in periodic STATUS line: observed `whoami=0x6A` on hardware (matches LSM6DS3-C/TR-C expected value; verify against datasheet for exact variant).
 - [ ] Record configured accel/gyro ODR and full-scale ranges from library defaults/config.
-- [ ] Axis mapping test with physical +X/+Y/+Z racket orientations.
+- [ ] Axis mapping test with physical +X/+Y/+Z racket orientations. Procedure drafted in `docs/hardware/axis-mapping.md`; physical mount validation pending.
 - [ ] Saturation/clipping test with representative swings; log max abs/raw saturation flags.
 - [ ] Stationary bias calibration (gyro bias, gravity baseline).
 - [ ] Higher ODR benchmarking (104/208/416 Hz as feasible) with sample-loss measurement.
 - [ ] Concurrency test with PDM/BLE/flash logging.
+
+## ODR/range/config (current probe)
+
+- **Serial print rate:** ~20Hz (`window_hz` in STATUS), controlled by 50ms delay in probe loop. This is **not** the IMU ODR.
+- **IMU ODR/range:** library defaults from `Seeed_Arduino_LSM6DS3` / `LSM6DS3::begin()`; **not yet explicitly read back or pinned**. Phase 0 must record actual configured accel/gyro ODR and full-scale ranges before event detection.
+- **Saturation:** max abs values tracked in STATUS window; no explicit saturation threshold/flagging against configured full-scale yet.
 
 ## Risks/notes
 
