@@ -1,0 +1,52 @@
+{
+  "description": "DRAFT example only - not a validated golden vector. Session trailer/checkpoint layout, CRC/digest params, and coverage are TBD/NOT FINAL per protocol/schema/v0.md and docs/paddle.md \u00a75. Do not use as protocol-final cross-language oracle until reviewed and frozen.",
+  "schema_version": 0,
+  "record_type": "session_trailer_checkpoint",
+  "bytes_hex": "50445354000000010123456789abcdef0123456789abcdef030000000100000003000000c0000000e9ab6489000000000000000000000000000000006be20000",
+  "fields": {
+    "trailer_magic": "PDST",
+    "trailer_version": 0,
+    "schema_version": 0,
+    "session_status": 1,
+    "device_session_uuid": "01234567-89ab-cdef-0123-456789abcdef",
+    "final_event_count": 3,
+    "first_event_seq": 1,
+    "last_event_seq": 3,
+    "session_bytes": 192,
+    "session_crc32_placeholder": 2305076201,
+    "checkpoint_index": 0,
+    "checkpoint_offset": 0,
+    "flags": 0,
+    "trailer_crc16": 57963
+  },
+  "notes": [
+    "session_crc32_placeholder is a deterministic draft placeholder only; algorithm and coverage are NOT FINAL.",
+    "Trailer CRC-16 is placeholder only and NOT protocol-final.",
+    "Layout, offsets, and checkpoint semantics are DRAFT/NOT FINAL until schema review.",
+    "Recovery must preserve prior committed records after power loss even if trailer is missing/invalid."
+  ],
+  "crc16_placeholder": {
+    "name": "CRC-16/CCITT-FALSE",
+    "poly": "0x1021",
+    "init": "0xffff",
+    "refin": false,
+    "refout": false,
+    "xorout": "0x0",
+    "final": false,
+    "note": "DRAFT placeholder only. Replace when protocol CRC params are frozen.",
+    "coverage": "bytes 0-59",
+    "stored_as": "u16 little-endian at bytes 60-61"
+  },
+  "session_digest_placeholder": {
+    "name": "CRC-32/ISO-HDLC",
+    "poly_reflected": "0xedb88320",
+    "init": "0xffffffff",
+    "refin": true,
+    "refout": true,
+    "xorout": "0xffffffff",
+    "final": false,
+    "note": "DRAFT placeholder only. Replace when session digest params/coverage are frozen.",
+    "coverage": "draft example only: bytes 0-39 with digest+CRC zeroed; NOT protocol-final",
+    "stored_as": "u32 little-endian at bytes 40-43"
+  }
+}

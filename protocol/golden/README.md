@@ -2,7 +2,7 @@
 
 Golden vectors are the shared cross-validation contract for protocol encoding/decoding. They prevent firmware and Flutter from drifting on offsets, endianness, CRC, units, and flag semantics.
 
-**Status:** Draft — first draft example vector added. CRC parameters are still **TBD / placeholder**; do not treat as protocol-final. Create finalized vectors when schema v0 fields/CRC parameters are fixed.
+**Status:** Draft — draft example vectors added for candidate event, session header, and session trailer/checkpoint. CRC/digest parameters are still **TBD / placeholder**; do not treat as protocol-final. Create finalized vectors when schema v0 fields/CRC parameters/layouts are fixed.
 
 ## Purpose
 
