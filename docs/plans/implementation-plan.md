@@ -62,3 +62,11 @@ docs/       # hardware notes, calibration, releases
 3. Define protocol v0 schema document + golden vectors.
 4. Scaffold Flutter app in `mobile/` behind repository boundaries.
 5. Add CI for firmware build and Dart protocol tests.
+
+## Status snapshot (2026-12-03, DRAFT)
+
+- **Phase 0:** XIAO nRF52840 Sense IMU bring-up verified on hardware (WHO_AM_I `0x6A`, CTRL1_XL/CTRL2_G readback `416Hz/16g/2000dps`, saturation thresholds reconciled). PDM/QSPI/BLE coexistence/power-loss spikes still pending. Toolchain captured in `firmware/TOOLCHAIN.md`.
+- **Phase 1:** Draft protocol v0 schemas/goldens for candidate event + session header/trailer; C/Dart codec parity tests pass; CRC/scale/layout remain **TBD/NOT FINAL**. Draft RAM journal, flash-journal backend skeleton, session file framing, detector/recorder skeletons, and host cc tests added.
+- **Phase 2:** Draft BLE GATT/service/index/transfer stubs and host smoke tests added; real stack selection (Adafruit Bluefruit vs ArduinoBLE) and physical Android/iOS qualification pending.
+- **Flutter:** `mobile/` scaffolded with repository boundaries, mock sync transport/orchestrator, sync center, deterministic session report (pending validation, no ML claims), artifact persistence boundary, Drift/SQLite-ready stubs/docs; `flutter analyze` clean, 61 tests passing.
+- **Not yet validated:** on-device ODR capture >=400Hz, PDM feature path, QSPI JEDEC/usable-bytes/power-loss, real BLE resume/ACK on phones, durable DB, model/training.
