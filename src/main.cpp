@@ -16,15 +16,34 @@ static float maxAbsGx = 0, maxAbsGy = 0, maxAbsGz = 0;
 static uint32_t accelSatCount = 0;
 static uint32_t gyroSatCount = 0;
 
-// ASSUMED library defaults - verify on hardware before trusting for events.
-// Common LSM6DS3 Arduino defaults: accel ±2g, gyro ±245 dps.
-static constexpr float ASSUMED_ACCEL_FS_G = 2.0f;
-static constexpr float ASSUMED_GYRO_FS_DPS = 245.0f;
-
 // Phase 0 readback (verify against datasheet/library config).
 static uint8_t ctrl1Xl = 0;
 static uint8_t ctrl2G = 0;
 static bool configReadOk = false;
+
+// Saturation thresholds: prefer readback-derived FS; fall back to conservative defaults.
+static float accelSatThresholdG = 2.0f;      // fallback until readback
+static float gyroSatThresholdDps = 245.0f;   // fallback until readback
+
+static float accelFsGFromReg(uint8_t reg) {
+  switch ((reg >> 2) & 0x03) {
+    case 0x0: return 2.0f;
+    case 0x1: return 16.0f;
+    case 0x2: return 4.0f;
+    case 0x3: return 8.0f;
+    default: return 2.0f;
+  }
+}
+
+static float gyroFsDpsFromReg(uint8_t reg) {
+  switch ((reg >> 2) & 0x03) {
+    case 0x0: return 245.0f;
+    case 0x1: return 500.0f;
+    case 0x2: return 1000.0f;
+    case 0x3: return 2000.0f;
+    default: return 245.0f;
+  }
+}
 
 static const char *decodeAccelOdr(uint8_t reg) {
   switch ((reg >> 4) & 0x0F) {
@@ -157,6 +176,10 @@ void setup() {
     uint16_t r1 = imu.readRegister(&ctrl1Xl, LSM6DS3_ACC_GYRO_CTRL1_XL);
     uint16_t r2 = imu.readRegister(&ctrl2G, LSM6DS3_ACC_GYRO_CTRL2_G);
     configReadOk = (r1 == 0 && r2 == 0);
+    if (configReadOk) {
+      accelSatThresholdG = accelFsGFromReg(ctrl1Xl);
+      gyroSatThresholdDps = gyroFsDpsFromReg(ctrl2G);
+    }
   } else {
     imuOk = false;
     configReadOk = false;
@@ -204,8 +227,8 @@ void loop() {
   if (fabs(gy) > maxAbsGy) maxAbsGy = fabs(gy);
   if (fabs(gz) > maxAbsGz) maxAbsGz = fabs(gz);
 
-  if (fabs(ax) >= ASSUMED_ACCEL_FS_G || fabs(ay) >= ASSUMED_ACCEL_FS_G || fabs(az) >= ASSUMED_ACCEL_FS_G) accelSatCount++;
-  if (fabs(gx) >= ASSUMED_GYRO_FS_DPS || fabs(gy) >= ASSUMED_GYRO_FS_DPS || fabs(gz) >= ASSUMED_GYRO_FS_DPS) gyroSatCount++;
+  if (fabs(ax) >= accelSatThresholdG || fabs(ay) >= accelSatThresholdG || fabs(az) >= accelSatThresholdG) accelSatCount++;
+  if (fabs(gx) >= gyroSatThresholdDps || fabs(gy) >= gyroSatThresholdDps || fabs(gz) >= gyroSatThresholdDps) gyroSatCount++;
 
   Serial.print(now);
   Serial.print(',');
@@ -232,9 +255,9 @@ void loop() {
     Serial.print(",maxAbsG="); Serial.print(maxAbsGx, 2); Serial.print('|'); Serial.print(maxAbsGy, 2); Serial.print('|'); Serial.print(maxAbsGz, 2);
     Serial.print(",satA="); Serial.print(accelSatCount);
     Serial.print(",satG="); Serial.print(gyroSatCount);
-    Serial.print(",fsA="); Serial.print(ASSUMED_ACCEL_FS_G, 0);
-    Serial.print("g?,fsG="); Serial.print(ASSUMED_GYRO_FS_DPS, 0);
-    Serial.print("dps?,ctrl1xl=0x"); Serial.print(ctrl1Xl, HEX);
+    Serial.print(",satThrA="); Serial.print(accelSatThresholdG, 0);
+    Serial.print("g,satThrG="); Serial.print(gyroSatThresholdDps, 0);
+    Serial.print("dps,ctrl1xl=0x"); Serial.print(ctrl1Xl, HEX);
     Serial.print(",ctrl2g=0x"); Serial.print(ctrl2G, HEX);
     Serial.print(",accel_cfg="); Serial.print(decodeAccelOdr(ctrl1Xl)); Serial.print('/'); Serial.print(decodeAccelFs(ctrl1Xl));
     Serial.print(",gyro_cfg="); Serial.print(decodeGyroOdr(ctrl2G)); Serial.print('/'); Serial.println(decodeGyroFs(ctrl2G));

@@ -39,9 +39,9 @@ Motion response observed during capture (samples ~364-373): accel/gyro changed s
 ## ODR/range/config (current probe)
 
 - **Serial print rate:** ~20Hz (`window_hz` in STATUS), controlled by 50ms delay in probe loop. This is **not** the IMU ODR.
-- **IMU ODR/range readback:** probe now reads `CTRL1_XL`/`CTRL2_G` at boot and reports decoded accel/gyro ODR+FS in boot banner and STATUS (`accel_cfg`, `gyro_cfg`). Decode is best-effort; verify against LSM6DS3 datasheet and actual library configuration.
-- **Saturation:** STATUS tracks `satA/satG` counters using **assumed** FS (`2g/245dps`) until actual FS readback is validated and thresholds are pinned.
-- **Next:** configure explicit ODR/FS for swing capture (target >=400Hz evaluation), validate saturation against actual FS, and record register snapshots in evidence log.
+- **IMU ODR/range readback (hardware-captured 2026-12-03):** probe reports `CTRL1_XL=0x66` → `accel_cfg=416Hz/16g`, `CTRL2_G=0x6C` → `gyro_cfg=416Hz/2000dps` (best-effort decode; verify against LSM6DS3 datasheet). Boot/STATUS lines confirmed via USB CDC.
+- **Saturation (reconciled in probe):** `satA/satG` now use readback-derived thresholds (`satThrA=16g,satThrG=2000dps` from CTRL1_XL/CTRL2_G). STATUS sample: `satA=0,satG=0,satThrA=16g,satThrG=2000dps,...`. Still best-effort until ODR/FS are explicitly pinned for capture.
+- **Next:** configure/pin explicit ODR/FS for swing capture (target >=400Hz evaluation), add raw register dump/log evidence, and validate saturation against known impacts.
 
 ## Risks/notes
 
