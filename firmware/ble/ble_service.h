@@ -96,6 +96,35 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_write(const char *char_uuid,
                                                       const uint8_t *payload,
                                                       size_t payload_len);
 
+// ---------------------------------------------------------------------------
+// DRAFT/TBD: Phase 2 transfer control + data chunk handlers (non-blocking).
+// All handlers are bounds-checked, do not block, and do not touch radio/flash/
+// sensors directly. They operate on in-memory draft state for Phase 2 prep.
+// TODO(protocol): freeze command/chunk layouts, CRC, MTU, auth, and error codes.
+// ---------------------------------------------------------------------------
+
+// Handles a transfer control request and produces a response. Non-blocking.
+// Covers draft state transitions for select/resume/chunk request/ack/commit/delete/pause/cancel.
+paddle_ble_gatt_status_t paddle_ble_transfer_handle_control(
+    const paddle_ble_transfer_control_request_t *req,
+    paddle_ble_transfer_control_response_t *rsp);
+
+// Builds a draft data chunk response for the selected session. Non-blocking.
+// `source`/`source_len` represent immutable session bytes (journal-backed in Phase 2).
+// Validates bounds/cursors; returns OUT_OF_RANGE/INVALID_ARG on bad requests.
+paddle_ble_gatt_status_t paddle_ble_transfer_build_chunk(
+    const paddle_ble_transfer_control_request_t *req,
+    const uint8_t *source,
+    size_t source_len,
+    paddle_ble_data_chunk_t *out_chunk);
+
+// DRAFT/TBD test/helper hook: set immutable session byte source metadata for the
+// currently selected session. Does not copy source bytes; pointer must remain valid
+// for subsequent build_chunk calls in tests. Real implementation will read from journal.
+paddle_ble_gatt_status_t paddle_ble_transfer_set_test_source(const uint8_t *session_id,
+                                                            const uint8_t *source,
+                                                            size_t source_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -28,13 +28,19 @@ typedef struct {
 
 static paddle_ble_state_t g_ble;
 
+// DRAFT/TBD: test-only immutable session source pointer. Not owned; must remain
+// valid while selected in tests. Real Phase 2 implementation reads from journal.
+static const uint8_t *g_test_source = NULL;
+static size_t g_test_source_len = 0;
+static uint8_t g_test_source_session_id[PADDLE_BLE_SESSION_ID_LEN];
+
 // Draft GATT service descriptor placeholder. UUIDs/properties/sizes are TBD.
 // TODO(Phase 2): finalize characteristic properties, security, MTU, and payload
 // encoding in protocol/ before wiring to a real GATT stack.
 static const paddle_ble_gatt_char_desc_t g_paddle_gatt_chars[] = {
     {PADDLE_BLE_UUID_CHAR_DEVICE_INFO,      PADDLE_BLE_GATT_PROP_READ,                PADDLE_BLE_DEVICE_INFO_SERIALIZED_MAX},
     {PADDLE_BLE_UUID_CHAR_SESSION_INDEX,    PADDLE_BLE_GATT_PROP_READ | PADDLE_BLE_GATT_PROP_NOTIFY, PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX},
-    {PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, PADDLE_BLE_GATT_PROP_WRITE | PADDLE_BLE_GATT_PROP_NOTIFY, 32u},
+    {PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, PADDLE_BLE_GATT_PROP_WRITE | PADDLE_BLE_GATT_PROP_NOTIFY, PADDLE_BLE_TRANSFER_CTRL_MAX_PAYLOAD},
     {PADDLE_BLE_UUID_CHAR_DATA_CHUNK,       PADDLE_BLE_GATT_PROP_NOTIFY,              244u /* TODO: derive from negotiated MTU */},
     {PADDLE_BLE_UUID_CHAR_STATUS_ERROR,     PADDLE_BLE_GATT_PROP_READ | PADDLE_BLE_GATT_PROP_NOTIFY, 32u},
 };
@@ -137,6 +143,9 @@ int paddle_ble_init(void) {
     set_default_device_info(&g_ble.device_info);
     set_default_session_index(&g_ble.session_index);
     set_default_transfer_status(&g_ble.transfer_status);
+    g_test_source = NULL;
+    g_test_source_len = 0;
+    memset(g_test_source_session_id, 0, sizeof(g_test_source_session_id));
 
     // TODO(Phase 0 BLE spike): initialize selected BLE stack here. Keep init
     // deterministic and report failure without blocking forever.
@@ -571,18 +580,378 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_write(const char *char_uuid,
     if (!g_ble.initialized) return PADDLE_BLE_GATT_STATUS_BUSY;
 
     if (!uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL)) {
-        // TODO(Phase 2): support additional writable chars with explicit validation.
         return PADDLE_BLE_GATT_STATUS_NOT_PERMITTED;
     }
 
-    if (payload_len > 32u) { // matches draft descriptor max_len for transfer control
+    if (payload_len > PADDLE_BLE_TRANSFER_CTRL_MAX_PAYLOAD) {
         g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
         return PADDLE_BLE_GATT_STATUS_NO_MEM;
     }
 
-    // DRAFT/TBD: validate only; do not parse/mutate transfer state machine here.
-    // TODO(Phase 2): decode transfer commands, validate ranges/cursors, update state.
-    (void)payload;
-    g_ble.last_error = PADDLE_BLE_ERR_NONE;
+    // DRAFT/TBD: decode full transfer control request when payload matches draft layout.
+    // Legacy small payloads remain accepted as bounds-validated no-op for stub compat.
+    const size_t draft_req_len = 1u + 1u + PADDLE_BLE_SESSION_ID_LEN + 4u + 4u + 2u + 2u + 4u + 4u;
+    if (payload_len < draft_req_len) {
+        g_ble.last_error = PADDLE_BLE_ERR_NONE;
+        return PADDLE_BLE_GATT_STATUS_OK;
+    }
+
+    paddle_ble_transfer_control_request_t req;
+    memset(&req, 0, sizeof(req));
+    {
+        size_t off = 0;
+        req.version = payload[off++];
+        req.cmd = (paddle_ble_transfer_cmd_type_t)payload[off++];
+        memcpy(req.session_id, payload + off, PADDLE_BLE_SESSION_ID_LEN);
+        off += PADDLE_BLE_SESSION_ID_LEN;
+        req.resume_cursor = get_u32_le(payload + off); off += 4;
+        req.chunk_index = get_u32_le(payload + off); off += 4;
+        req.chunk_size = get_u16_le(payload + off); off += 2;
+        req.range_count = get_u16_le(payload + off); off += 2;
+        req.expected_bytes = get_u32_le(payload + off); off += 4;
+        req.flags = get_u32_le(payload + off); off += 4;
+    }
+
+    paddle_ble_transfer_control_response_t rsp;
+    memset(&rsp, 0, sizeof(rsp));
+    paddle_ble_gatt_status_t st = paddle_ble_transfer_handle_control(&req, &rsp);
+    (void)rsp; // TODO(Phase 2): encode and notify response over STATUS/CONTROL char
+    if (st == PADDLE_BLE_GATT_STATUS_OK) {
+        g_ble.last_error = PADDLE_BLE_ERR_NONE;
+    } else {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+    }
+    return st;
+}
+
+// ---------------------------------------------------------------------------
+// DRAFT/TBD: Phase 2 transfer control + data chunk handlers.
+// Non-blocking, bounds-checked, no radio/flash/sensor access.
+// ---------------------------------------------------------------------------
+
+static bool session_id_eq(const uint8_t a[PADDLE_BLE_SESSION_ID_LEN],
+                          const uint8_t b[PADDLE_BLE_SESSION_ID_LEN]) {
+    return memcmp(a, b, PADDLE_BLE_SESSION_ID_LEN) == 0;
+}
+
+static bool session_id_is_zero(const uint8_t id[PADDLE_BLE_SESSION_ID_LEN]) {
+    for (size_t i = 0; i < PADDLE_BLE_SESSION_ID_LEN; ++i) {
+        if (id[i] != 0) return false;
+    }
+    return true;
+}
+
+static uint16_t crc16_draft(const uint8_t *data, size_t len) {
+    // DRAFT/TBD: CRC-16/CCITT-FALSE placeholder for chunk integrity.
+    // Freeze polynomial/init/refin/refout/xorout in protocol/.
+    uint16_t crc = 0xFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= (uint16_t)data[i] << 8;
+        for (int b = 0; b < 8; ++b) {
+            if (crc & 0x8000u) crc = (uint16_t)((crc << 1) ^ 0x1021u);
+            else crc = (uint16_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+static uint16_t clamp_chunk_size(uint16_t requested) {
+    uint16_t sz = requested;
+    if (sz == 0u) sz = PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES;
+    if (sz > PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES) sz = PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES;
+    return sz;
+}
+
+static void fill_transfer_response(paddle_ble_transfer_control_response_t *rsp,
+                                   const paddle_ble_transfer_control_request_t *req,
+                                   paddle_ble_transfer_rsp_status_t status) {
+    if (!rsp) return;
+    memset(rsp, 0, sizeof(*rsp));
+    rsp->version = PADDLE_BLE_TRANSFER_RSP_SER_VER;
+    if (req) rsp->cmd = req->cmd;
+    rsp->status = status;
+    rsp->sync_state = g_ble.transfer_status.sync_state;
+    rsp->resume_cursor = g_ble.transfer_status.resume_cursor;
+    rsp->next_chunk_index = g_ble.transfer_status.next_chunk_index;
+    rsp->chunk_size = g_ble.transfer_status.effective_chunk_size;
+    rsp->expected_bytes = g_ble.transfer_status.expected_bytes;
+    rsp->transferred_bytes = g_ble.transfer_status.transferred_bytes;
+}
+
+int paddle_ble_transfer_control_request_validate(const paddle_ble_transfer_control_request_t *req) {
+    if (!req) return -1;
+    if (req->version != PADDLE_BLE_TRANSFER_CMD_SER_VER) return -1;
+    if (req->cmd <= PADDLE_BLE_TRANSFER_CMD_NONE || req->cmd > PADDLE_BLE_TRANSFER_CMD_CANCEL) return -1;
+    if (req->chunk_size > PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES) return -1;
+    // DRAFT/TBD: additional semantic validation (session exists, cursor in range) in handler.
+    return 0;
+}
+
+int paddle_ble_data_chunk_validate(const paddle_ble_data_chunk_t *chunk) {
+    if (!chunk) return -1;
+    if (chunk->header.version != PADDLE_BLE_DATA_CHUNK_SER_VER) return -1;
+    if (chunk->header.header_len != PADDLE_BLE_DATA_CHUNK_HEADER_SIZE) return -1;
+    if (chunk->header.payload_len > PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES) return -1;
+    if (session_id_is_zero(chunk->header.session_id)) return -1;
+    uint16_t crc = crc16_draft(chunk->payload, chunk->header.payload_len);
+    if (crc != chunk->header.payload_crc16) return -1;
+    return 0;
+}
+
+paddle_ble_gatt_status_t paddle_ble_transfer_set_test_source(const uint8_t *session_id,
+                                                            const uint8_t *source,
+                                                            size_t source_len) {
+    if (!session_id || (!source && source_len > 0)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (session_id_is_zero(session_id)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    memcpy(g_test_source_session_id, session_id, PADDLE_BLE_SESSION_ID_LEN);
+    g_test_source = source;
+    g_test_source_len = source_len;
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+static paddle_ble_gatt_status_t handle_select_session(const paddle_ble_transfer_control_request_t *req,
+                                                      paddle_ble_transfer_control_response_t *rsp) {
+    if (session_id_is_zero(req->session_id)) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_INVALID);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    // DRAFT/TBD: validate session exists in journal/session index and is readable.
+    memcpy(g_ble.transfer_status.selected_session_id, req->session_id, PADDLE_BLE_SESSION_ID_LEN);
+    g_ble.transfer_status.session_selected = true;
+    g_ble.transfer_status.resume_cursor = req->resume_cursor;
+    g_ble.transfer_status.next_chunk_index = req->chunk_index;
+    g_ble.transfer_status.expected_bytes = req->expected_bytes;
+    g_ble.transfer_status.transferred_bytes = 0;
+    g_ble.transfer_status.effective_chunk_size = clamp_chunk_size(req->chunk_size);
+    g_ble.transfer_status.phone_commit_acked = false;
+    g_ble.transfer_status.delete_requested = false;
+    g_ble.transfer_status.deleted = false;
+    g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+    g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_TRANSFERRING;
+    fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+static paddle_ble_gatt_status_t handle_resume(const paddle_ble_transfer_control_request_t *req,
+                                              paddle_ble_transfer_control_response_t *rsp) {
+    if (!g_ble.transfer_status.session_selected ||
+        !session_id_eq(req->session_id, g_ble.transfer_status.selected_session_id)) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    if (req->resume_cursor > g_ble.transfer_status.expected_bytes) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    // DRAFT/TBD: map resume_cursor to chunk index using frozen chunking rules.
+    g_ble.transfer_status.resume_cursor = req->resume_cursor;
+    g_ble.transfer_status.next_chunk_index = req->chunk_index;
+    if (req->chunk_size != 0) {
+        g_ble.transfer_status.effective_chunk_size = clamp_chunk_size(req->chunk_size);
+    }
+    g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_TRANSFERRING;
+    g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+    fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+static paddle_ble_gatt_status_t handle_chunk_ack(const paddle_ble_transfer_control_request_t *req,
+                                                 paddle_ble_transfer_control_response_t *rsp) {
+    if (!g_ble.transfer_status.session_selected ||
+        !session_id_eq(req->session_id, g_ble.transfer_status.selected_session_id)) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    if (g_ble.transfer_status.sync_state != PADDLE_BLE_SYNC_TRANSFERRING &&
+        g_ble.transfer_status.sync_state != PADDLE_BLE_SYNC_AWAITING_COMMIT_ACK) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    // DRAFT/TBD: verify acked chunk index/offset matches outstanding transfer window.
+    uint16_t csz = g_ble.transfer_status.effective_chunk_size;
+    if (csz == 0) csz = PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES;
+    uint32_t offset = req->chunk_index * (uint32_t)csz;
+    if (offset > g_ble.transfer_status.expected_bytes) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    uint32_t acked_bytes = offset;
+    uint32_t remaining = g_ble.transfer_status.expected_bytes - offset;
+    uint32_t chunk_bytes = csz < remaining ? csz : remaining;
+    acked_bytes += chunk_bytes;
+    if (acked_bytes > g_ble.transfer_status.transferred_bytes) {
+        g_ble.transfer_status.transferred_bytes = acked_bytes;
+    }
+    g_ble.transfer_status.resume_cursor = g_ble.transfer_status.transferred_bytes;
+    g_ble.transfer_status.next_chunk_index = req->chunk_index + 1u;
+    if (g_ble.transfer_status.expected_bytes > 0 &&
+        g_ble.transfer_status.transferred_bytes >= g_ble.transfer_status.expected_bytes) {
+        g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_AWAITING_COMMIT_ACK;
+    } else {
+        g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_TRANSFERRING;
+    }
+    g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+    fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+static paddle_ble_gatt_status_t handle_phone_commit_ack(const paddle_ble_transfer_control_request_t *req,
+                                                        paddle_ble_transfer_control_response_t *rsp) {
+    if (!g_ble.transfer_status.session_selected ||
+        !session_id_eq(req->session_id, g_ble.transfer_status.selected_session_id)) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    if (g_ble.transfer_status.sync_state != PADDLE_BLE_SYNC_AWAITING_COMMIT_ACK &&
+        g_ble.transfer_status.sync_state != PADDLE_BLE_SYNC_COMPLETE) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+        g_ble.transfer_status.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    // DRAFT/TBD: verify whole-session digest/count on phone before ACK; device only marks state.
+    g_ble.transfer_status.phone_commit_acked = true;
+    g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_COMPLETE;
+    g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+    fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+static paddle_ble_gatt_status_t handle_delete_session(const paddle_ble_transfer_control_request_t *req,
+                                                      paddle_ble_transfer_control_response_t *rsp) {
+    if (!g_ble.transfer_status.session_selected ||
+        !session_id_eq(req->session_id, g_ble.transfer_status.selected_session_id)) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    if (!g_ble.transfer_status.phone_commit_acked) {
+        // MUST NOT delete unsynced/uncommitted source data (docs/paddle.md §6).
+        g_ble.transfer_status.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_UNCOMMITTED);
+        return PADDLE_BLE_GATT_STATUS_NOT_PERMITTED;
+    }
+    // DRAFT/TBD: perform user-authorized delete in journal/storage after commit ACK.
+    g_ble.transfer_status.delete_requested = true;
+    g_ble.transfer_status.deleted = true; // draft in-memory marker only
+    g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_COMPLETE;
+    g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+    fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+paddle_ble_gatt_status_t paddle_ble_transfer_handle_control(
+    const paddle_ble_transfer_control_request_t *req,
+    paddle_ble_transfer_control_response_t *rsp) {
+    if (!rsp) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    memset(rsp, 0, sizeof(*rsp));
+    if (!req) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_INVALID);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    if (!g_ble.initialized) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BUSY);
+        return PADDLE_BLE_GATT_STATUS_BUSY;
+    }
+    if (paddle_ble_transfer_control_request_validate(req) != 0) {
+        g_ble.transfer_status.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_INVALID);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+
+    switch (req->cmd) {
+        case PADDLE_BLE_TRANSFER_CMD_SELECT_SESSION:
+            return handle_select_session(req, rsp);
+        case PADDLE_BLE_TRANSFER_CMD_RESUME:
+            return handle_resume(req, rsp);
+        case PADDLE_BLE_TRANSFER_CMD_REQUEST_CHUNK:
+            // DRAFT/TBD: REQUEST_CHUNK may be handled by build_chunk; for control flow, acknowledge.
+            if (!g_ble.transfer_status.session_selected ||
+                !session_id_eq(req->session_id, g_ble.transfer_status.selected_session_id)) {
+                fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
+                return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+            }
+            g_ble.transfer_status.next_chunk_index = req->chunk_index;
+            if (req->chunk_size != 0) g_ble.transfer_status.effective_chunk_size = clamp_chunk_size(req->chunk_size);
+            g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_TRANSFERRING;
+            fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+            return PADDLE_BLE_GATT_STATUS_OK;
+        case PADDLE_BLE_TRANSFER_CMD_CHUNK_ACK:
+            return handle_chunk_ack(req, rsp);
+        case PADDLE_BLE_TRANSFER_CMD_PHONE_COMMIT_ACK:
+            return handle_phone_commit_ack(req, rsp);
+        case PADDLE_BLE_TRANSFER_CMD_DELETE_SESSION:
+            return handle_delete_session(req, rsp);
+        case PADDLE_BLE_TRANSFER_CMD_PAUSE:
+            if (g_ble.transfer_status.session_selected) {
+                g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_IDLE; // DRAFT/TBD: dedicated paused state
+            }
+            fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+            return PADDLE_BLE_GATT_STATUS_OK;
+        case PADDLE_BLE_TRANSFER_CMD_CANCEL:
+            g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_IDLE;
+            g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+            fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_OK);
+            return PADDLE_BLE_GATT_STATUS_OK;
+        default:
+            fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_INVALID);
+            return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+}
+
+paddle_ble_gatt_status_t paddle_ble_transfer_build_chunk(
+    const paddle_ble_transfer_control_request_t *req,
+    const uint8_t *source,
+    size_t source_len,
+    paddle_ble_data_chunk_t *out_chunk) {
+    if (!out_chunk) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    memset(out_chunk, 0, sizeof(*out_chunk));
+    if (!req) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (paddle_ble_transfer_control_request_validate(req) != 0) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (!g_ble.initialized) return PADDLE_BLE_GATT_STATUS_BUSY;
+    if (!g_ble.transfer_status.session_selected ||
+        !session_id_eq(req->session_id, g_ble.transfer_status.selected_session_id)) {
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    if (req->cmd != PADDLE_BLE_TRANSFER_CMD_REQUEST_CHUNK && req->cmd != PADDLE_BLE_TRANSFER_CMD_RESUME) {
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+
+    const uint8_t *src = source;
+    size_t src_len = source_len;
+    if (!src) {
+        // DRAFT/TBD: fall back to test source only if session matches.
+        if (!g_test_source || !session_id_eq(g_test_source_session_id, req->session_id)) {
+            return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+        }
+        src = g_test_source;
+        src_len = g_test_source_len;
+    }
+
+    uint16_t csz = clamp_chunk_size(req->chunk_size != 0 ? req->chunk_size : g_ble.transfer_status.effective_chunk_size);
+    uint32_t idx = req->chunk_index;
+    uint64_t offset64 = (uint64_t)idx * (uint64_t)csz;
+    if (offset64 > (uint64_t)src_len) {
+        g_ble.transfer_status.last_error = PADDLE_BLE_ERR_OUT_OF_RANGE;
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    size_t offset = (size_t)offset64;
+    size_t remaining = src_len - offset;
+    uint16_t payload_len = (uint16_t)(remaining < csz ? remaining : csz);
+
+    out_chunk->header.version = PADDLE_BLE_DATA_CHUNK_SER_VER;
+    out_chunk->header.flags = (offset + payload_len >= src_len) ? 0x01u : 0x00u; // DRAFT/TBD: last-chunk flag
+    out_chunk->header.header_len = PADDLE_BLE_DATA_CHUNK_HEADER_SIZE;
+    memcpy(out_chunk->header.session_id, req->session_id, PADDLE_BLE_SESSION_ID_LEN);
+    out_chunk->header.chunk_index = idx;
+    out_chunk->header.offset = (uint32_t)offset;
+    out_chunk->header.payload_len = payload_len;
+    if (payload_len > 0) {
+        memcpy(out_chunk->payload, src + offset, payload_len);
+    }
+    out_chunk->header.payload_crc16 = crc16_draft(out_chunk->payload, payload_len);
+    out_chunk->header.session_crc32 = 0; // TODO(protocol): whole-session digest
+
+    g_ble.transfer_status.next_chunk_index = idx;
+    g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_TRANSFERRING;
+    g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
     return PADDLE_BLE_GATT_STATUS_OK;
 }

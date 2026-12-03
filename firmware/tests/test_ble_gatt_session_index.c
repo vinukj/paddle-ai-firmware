@@ -200,7 +200,7 @@ static void test_gatt_notify_write_handler_stubs(void) {
     assert(st == PADDLE_BLE_GATT_STATUS_OK);
 
     {
-        uint8_t big[33];
+        uint8_t big[PADDLE_BLE_TRANSFER_CTRL_MAX_PAYLOAD + 1u];
         memset(big, 0, sizeof(big));
         st = paddle_ble_gatt_handle_write(PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, big, sizeof(big));
         assert(st == PADDLE_BLE_GATT_STATUS_NO_MEM);

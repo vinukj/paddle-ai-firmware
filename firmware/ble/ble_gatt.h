@@ -221,11 +221,109 @@ typedef struct {
     uint32_t resume_cursor;       // chunk/offset/sequence TBD; idempotent resume
     uint32_t expected_bytes;
     uint32_t transferred_bytes;
+    // DRAFT/TBD Phase 2: selected session/chunk/commit/delete state for non-blocking sync.
+    uint8_t selected_session_id[PADDLE_BLE_SESSION_ID_LEN];
+    bool session_selected;
+    uint32_t next_chunk_index;
+    uint16_t effective_chunk_size;
+    bool phone_commit_acked;      // phone verified+committed; required before delete
+    bool delete_requested;        // user-authorized delete requested (DRAFT/TBD)
+    bool deleted;                 // device-side delete marker (DRAFT/TBD; do not delete unsynced)
 } paddle_ble_transfer_status_t;
 
 // TODO(Phase 2): define transfer control commands, chunk header format,
 // per-chunk CRC, whole-session verification, phone commit ACK semantics,
 // and bounded retries/backoff. Never delete unsynced source data.
+
+// ---------------------------------------------------------------------------
+// DRAFT/TBD: Phase 2 transfer control + data chunk request/response structures.
+// NOT PROTOCOL-FINAL. UUIDs/layouts/CRCs/MTU semantics must be frozen in
+// protocol/ before real sync implementation.
+// ---------------------------------------------------------------------------
+
+#define PADDLE_BLE_TRANSFER_CMD_SER_VER      0u  // DRAFT/TBD
+#define PADDLE_BLE_TRANSFER_RSP_SER_VER      0u  // DRAFT/TBD
+#define PADDLE_BLE_DATA_CHUNK_SER_VER        0u  // DRAFT/TBD
+
+#define PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES  244u // DRAFT/TBD: derive from negotiated MTU
+#define PADDLE_BLE_TRANSFER_CTRL_MAX_PAYLOAD 64u  // DRAFT/TBD: matches draft descriptor max_len
+#define PADDLE_BLE_DATA_CHUNK_HEADER_SIZE    24u  // DRAFT/TBD fixed header bytes
+#define PADDLE_BLE_DATA_CHUNK_MAX_PAYLOAD    (PADDLE_BLE_DATA_CHUNK_HEADER_SIZE + PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES + 2u) // +CRC16
+#define PADDLE_BLE_TRANSFER_ACK_TIMEOUT_POLLS 0u  // DRAFT/TBD: 0 = no timer in stub
+
+typedef enum {
+    PADDLE_BLE_TRANSFER_CMD_NONE = 0,
+    PADDLE_BLE_TRANSFER_CMD_SELECT_SESSION = 1, // request session/range
+    PADDLE_BLE_TRANSFER_CMD_RESUME = 2,         // resume from cursor/chunk index
+    PADDLE_BLE_TRANSFER_CMD_REQUEST_CHUNK = 3,  // request next/specific chunk
+    PADDLE_BLE_TRANSFER_CMD_CHUNK_ACK = 4,      // phone ACK for received chunk
+    PADDLE_BLE_TRANSFER_CMD_PHONE_COMMIT_ACK = 5, // phone verified+committed session
+    PADDLE_BLE_TRANSFER_CMD_DELETE_SESSION = 6, // user-authorized delete after commit ACK
+    PADDLE_BLE_TRANSFER_CMD_PAUSE = 7,          // DRAFT/TBD
+    PADDLE_BLE_TRANSFER_CMD_CANCEL = 8,         // DRAFT/TBD
+} paddle_ble_transfer_cmd_type_t;
+
+typedef enum {
+    PADDLE_BLE_TRANSFER_RSP_OK = 0,
+    PADDLE_BLE_TRANSFER_RSP_ERR_INVALID = 1,
+    PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS = 2,
+    PADDLE_BLE_TRANSFER_RSP_ERR_STATE = 3,
+    PADDLE_BLE_TRANSFER_RSP_ERR_NOT_FOUND = 4,
+    PADDLE_BLE_TRANSFER_RSP_ERR_CRC = 5,
+    PADDLE_BLE_TRANSFER_RSP_ERR_UNCOMMITTED = 6, // delete before phone commit ACK
+    PADDLE_BLE_TRANSFER_RSP_ERR_BUSY = 7,
+} paddle_ble_transfer_rsp_status_t;
+
+// DRAFT/TBD: transfer control request. All offsets/counts/sizes are bounded and
+// validated before use. Session/range/chunk addressing must be frozen in protocol/.
+typedef struct {
+    uint8_t version;                // DRAFT/TBD
+    paddle_ble_transfer_cmd_type_t cmd;
+    uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN];
+    uint32_t resume_cursor;         // DRAFT/TBD: chunk index/byte offset/sequence
+    uint32_t chunk_index;           // DRAFT/TBD: requested chunk index
+    uint16_t chunk_size;            // DRAFT/TBD: requested payload bytes, 0 = default
+    uint16_t range_count;           // DRAFT/TBD: optional range/chunk count, 0 = open-ended
+    uint32_t expected_bytes;        // DRAFT/TBD: total session bytes for SELECT_SESSION
+    uint32_t flags;                 // DRAFT/TBD
+} paddle_ble_transfer_control_request_t;
+
+// DRAFT/TBD: transfer control response.
+typedef struct {
+    uint8_t version;                // DRAFT/TBD
+    paddle_ble_transfer_cmd_type_t cmd;
+    paddle_ble_transfer_rsp_status_t status;
+    paddle_ble_sync_state_t sync_state;
+    uint32_t resume_cursor;         // next expected cursor/chunk index
+    uint32_t next_chunk_index;      // DRAFT/TBD
+    uint16_t chunk_size;            // effective chunk payload size
+    uint32_t expected_bytes;        // DRAFT/TBD: total bytes for selected session
+    uint32_t transferred_bytes;     // DRAFT/TBD: committed/transferred progress
+} paddle_ble_transfer_control_response_t;
+
+// DRAFT/TBD: data chunk header/response. Payload is immutable session bytes or
+// explicit records; exact layout frozen in protocol/. Per-chunk CRC covers header+
+// payload as defined by protocol (placeholder uses header+payload bytes).
+typedef struct {
+    uint8_t version;                // DRAFT/TBD
+    uint8_t flags;                  // DRAFT/TBD: e.g. last chunk, retransmit
+    uint16_t header_len;            // DRAFT/TBD: for forward compat
+    uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN];
+    uint32_t chunk_index;
+    uint32_t offset;                // byte offset within immutable session bytes
+    uint16_t payload_len;
+    uint16_t payload_crc16;         // DRAFT/TBD CRC over payload or header+payload
+    uint32_t session_crc32;         // DRAFT/TBD: whole-session digest/check placeholder
+} paddle_ble_data_chunk_header_t;
+
+typedef struct {
+    paddle_ble_data_chunk_header_t header;
+    uint8_t payload[PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES];
+} paddle_ble_data_chunk_t;
+
+// DRAFT/TBD: bounds validation helpers (no allocation, no blocking).
+int paddle_ble_transfer_control_request_validate(const paddle_ble_transfer_control_request_t *req);
+int paddle_ble_data_chunk_validate(const paddle_ble_data_chunk_t *chunk);
 
 #ifdef __cplusplus
 }
