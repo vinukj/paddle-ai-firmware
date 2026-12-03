@@ -1,0 +1,48 @@
+# Golden Protocol Vectors (Planned)
+
+Golden vectors are the shared cross-validation contract for protocol encoding/decoding. They prevent firmware and Flutter from drifting on offsets, endianness, CRC, units, and flag semantics.
+
+**Status:** Planned — no binary vectors committed yet. Create vectors when schema v0 fields/CRC parameters are fixed enough for deterministic encoding.
+
+## Purpose
+
+- Validate byte-for-byte encoding and decoding in firmware tests and Dart tests.
+- Catch offset/endianness/sign/scaling regressions.
+- Provide canonical CRC check cases.
+- Support schema migration/reprocessing by preserving known-good fixtures.
+
+## Planned vectors
+
+| Vector | Description | Expected assertions | Status |
+|---|---|---|---|
+| `event_valid_v0.bin` + `.json` | Canonical valid 64-byte event record with known field values | All fields decode; CRC matches; offsets/sizes correct | Planned |
+| `event_audio_unavailable_v0.bin` | Audio fields reserved/sentinel, audio-unavailable flags set | Audio fields interpreted as unavailable; CRC matches | Planned |
+| `event_clipped_v0.bin` | Accel/gyro clipping flags set, peak values at configured limits | Quality flags decode; clipping visible | Planned |
+| `event_attitude_invalid_v0.bin` | Attitude delta invalid/fusion unreliable flag set | Attitude fields treated as invalid by readers | Planned |
+| `event_crc_bad_v0.bin` | Valid layout with corrupted CRC/byte | Decoder rejects with CRC error; no silent acceptance | Planned |
+| `session_header_v0.bin` + `.json` | Canonical session header with declared scales/versions | Header decodes; required metadata present | Planned (after header layout fixed) |
+| `session_trailer_complete_v0.bin` | Complete session trailer/checkpoint | Count/range/digest/status decode | Planned (after trailer layout fixed) |
+| `session_trailer_incomplete_v0.bin` | Incomplete/truncated session trailer | Recovery status visible; prior records preserved | Planned |
+| `session_journal_recovery/` | Sequence of records with simulated power-loss truncation | Last committed record recoverable; incomplete tail handled safely | Planned |
+
+## File format convention (planned)
+
+Each vector should include:
+
+- **Binary file (`.bin`)**: raw bytes exactly as stored/transmitted.
+- **Metadata file (`.json` or `.yaml`)**: human-readable field values, schema version, CRC parameters used, expected decode result, and notes.
+- **Manifest entry**: optional `manifest.json` listing vectors, hashes, and expected pass/fail behavior.
+
+## Validation rules
+
+- Firmware and mobile decoders must pass the same vectors.
+- Any schema change requires updating or versioning affected vectors.
+- Do not hand-edit binary vectors without regenerating metadata and verifying checksums.
+- Vectors must not contain real user data; use synthetic/anonymized fixtures only.
+
+## Dependencies before committing vectors
+
+- [ ] Fix CRC-16 parameters and canonical check value.
+- [ ] Freeze/review event record field semantics and flag bit assignments.
+- [ ] Finalize session header and trailer byte layouts.
+- [ ] Decide vector file naming/versioning convention (`v0`, etc.).

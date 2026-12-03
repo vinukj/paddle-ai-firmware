@@ -1,0 +1,55 @@
+name: paddle_mobile
+description: "Paddle racket-sensor MVP mobile app (scaffold)."
+publish_to: "none"
+
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.5
+
+# Package selection is intentionally conservative.
+# Do NOT add unvalidated BLE/ML packages as final dependencies before
+# physical-device spikes. See README.md and ../docs/plans/flutter-mvp-plan.md §2.
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # --- BLE (SELECT AFTER PHYSICAL ANDROID+iOS SPIKE; do not lock yet) ---
+  # Candidates to evaluate:
+  #   flutter_blue_plus: ^x.y.z   # evaluate GATT control, reconnect, MTU/chunk behavior
+  #   flutter_reactive_ble: ^x.y.z
+  # Selection criteria: maintained, physical iOS/Android support, read/write/notify,
+  # MTU/chunk handling, clear permissions/background limits, mockable transport boundary.
+
+  # --- Local DB (SELECT AFTER MIGRATION/TRANSACTION SPIKE) ---
+  # Candidates to evaluate:
+  #   drift: ^x.y.z
+  #   sqlite3_flutter_libs: ^x.y.z
+  # Selection criteria: SQLite transactions, migrations, typed queries, append-heavy
+  # event/analysis tables, file refs for debug windows.
+
+  # --- Charts (SELECT AFTER REPORT/PERF SPIKE) ---
+  # Candidates to evaluate:
+  #   fl_chart: ^x.y.z
+  # Selection criteria: simple deterministic charts, offline, accessible labels, small footprint.
+
+  # --- ML runtime (DEFER UNTIL LABELED PILOT + FEATURE MODEL EXISTS) ---
+  # Candidates to evaluate only when needed:
+  #   tflite_flutter: ^x.y.z
+  #   onnxruntime: ^x.y.z
+  # Selection criteria: on-device Android+iOS parity, versioned model loading, numeric parity tests.
+
+  # --- State management (SELECT AFTER SYNC STATE-MACHINE SPIKE) ---
+  # Candidates to evaluate:
+  #   flutter_riverpod: ^x.y.z
+  #   flutter_bloc: ^x.y.z
+  # Selection criteria: explicit/testable async state machines, no large payloads in UI state.
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,15 +1,23 @@
 #include <Arduino.h>
 #include <Adafruit_TinyUSB.h>
+#include <LSM6DS3.h>
+#include <Wire.h>
+
+// XIAO nRF52840 Sense onboard LSM6DS3TR-C IMU (I2C address 0x6A)
+LSM6DS3 imu(I2C_MODE, 0x6A);
+
+static bool imuOk = false;
+static uint32_t sampleCount = 0;
+static uint32_t lastSampleMs = 0;
 
 void printChipInfo() {
   Serial.println("==========================================");
-  Serial.println("   Seeed XIAO nRF52840 Sense - Chip Info  ");
+  Serial.println("   Seeed XIAO nRF52840 Sense - IMU Probe  ");
   Serial.println("==========================================");
-  
+
   Serial.print("CPU Freq: ");
   Serial.print(F_CPU / 1000000);
   Serial.println(" MHz (ARM Cortex-M4F)");
-
   Serial.println("Flash Size: 1MB internal + 2MB QSPI Flash");
   Serial.println("RAM Size: 256 KB");
 
@@ -29,18 +37,34 @@ void printChipInfo() {
   Serial.print((addr0 >> 16) & 0xFF, HEX); Serial.print(":");
   Serial.print((addr0 >> 8) & 0xFF, HEX); Serial.print(":");
   Serial.println(addr0 & 0xFF, HEX);
-
-  Serial.println("Onboard Sensors:");
-  Serial.println("  - PDM Digital Microphone (Audio)");
-  Serial.println("  - 6-axis IMU (LSM6DS3TR-C)");
   Serial.println("==========================================");
+}
+
+void printImuStatus() {
+  Serial.println("--- IMU Bring-up ---");
+  Serial.println("Sensor: LSM6DS3TR-C (expected)");
+  Serial.println("Interface: I2C, addr 0x6A");
+  if (!imuOk) {
+    Serial.println("IMU: INIT FAILED - check wiring/library/board");
+    return;
+  }
+
+  uint8_t whoAmI = 0;
+  uint16_t readResult = imu.readRegister(&whoAmI, LSM6DS3_ACC_GYRO_WHO_AM_I_REG);
+  Serial.print("IMU: INIT OK, WHO_AM_I=0x");
+  Serial.print(whoAmI, HEX);
+  Serial.print(" (readResult=0x");
+  Serial.print(readResult, HEX);
+  Serial.println(")");
+  Serial.println("Expected WHO_AM_I: 0x69 (LSM6DS3) or 0x6A (LSM6DS3-C/TR-C variant, verify datasheet)");
+  Serial.println("Reading: accel(g), gyro(dps), temp(C)");
+  Serial.println("Columns: ms,count,ax,ay,az,gx,gy,gz,tempC");
 }
 
 void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   Serial.begin(115200);
 
-  // Wait for host to open port (up to 5s)
   uint32_t timeout = millis() + 5000;
   while (!Serial && millis() < timeout) {
     digitalWrite(LED_BUILTIN, LOW);
@@ -50,18 +74,54 @@ void setup() {
   }
 
   printChipInfo();
+
+  Wire.begin();
+  if (imu.begin() == 0) {
+    imuOk = true;
+  } else {
+    imuOk = false;
+  }
+  printImuStatus();
 }
 
 void loop() {
-  digitalWrite(LED_BUILTIN, LOW);
-  delay(500);
-  digitalWrite(LED_BUILTIN, HIGH);
-  delay(500);
-  
-  static uint32_t lastPrint = 0;
-  if (millis() - lastPrint >= 5000) {
-    lastPrint = millis();
-    Serial.print("Heartbeat [uptime ms]: ");
-    Serial.println(millis());
+  static bool ledOn = false;
+  static uint32_t lastBlinkMs = 0;
+  uint32_t now = millis();
+
+  if (now - lastBlinkMs >= 500) {
+    lastBlinkMs = now;
+    ledOn = !ledOn;
+    digitalWrite(LED_BUILTIN, ledOn ? LOW : HIGH); // active-low LED
   }
+
+  if (!imuOk) {
+    delay(100);
+    return;
+  }
+
+  // Sample at ~20 Hz for readable serial bring-up; Phase 0 will benchmark higher ODR.
+  if (now - lastSampleMs < 50) return;
+  lastSampleMs = now;
+  sampleCount++;
+
+  float ax = imu.readFloatAccelX();
+  float ay = imu.readFloatAccelY();
+  float az = imu.readFloatAccelZ();
+  float gx = imu.readFloatGyroX();
+  float gy = imu.readFloatGyroY();
+  float gz = imu.readFloatGyroZ();
+  float tempC = imu.readTempC();
+
+  Serial.print(now);
+  Serial.print(',');
+  Serial.print(sampleCount);
+  Serial.print(',');
+  Serial.print(ax, 4); Serial.print(',');
+  Serial.print(ay, 4); Serial.print(',');
+  Serial.print(az, 4); Serial.print(',');
+  Serial.print(gx, 2); Serial.print(',');
+  Serial.print(gy, 2); Serial.print(',');
+  Serial.print(gz, 2); Serial.print(',');
+  Serial.println(tempC, 2);
 }
