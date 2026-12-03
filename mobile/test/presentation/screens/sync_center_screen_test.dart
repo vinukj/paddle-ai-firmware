@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
+import 'package:paddle_mobile/data/repositories/in_memory_sync_artifact_repository.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
 import 'package:paddle_mobile/sync/sync_transport.dart';
 import 'package:paddle_mobile/presentation/screens/sync_center_screen.dart';
@@ -94,6 +95,7 @@ void main() {
     testWidgets('runs demo sync through injected mock transport and orchestrator dependencies',
         (tester) async {
       final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
       await repo.saveCommittedSession(
         _session(
           uuid: 's-transfer',
@@ -113,6 +115,7 @@ void main() {
         MaterialApp(
           home: SyncCenterScreen(
             sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
             syncTransport: transport,
             syncDeviceId: 'dev-1',
           ),
@@ -134,9 +137,28 @@ void main() {
       final updated = await repo.getSession('s-transfer');
       expect(updated, isNotNull);
       expect(updated!.syncState, SessionSyncState.committed);
+      expect(updated.integrityStatus, 'verified');
       expect(find.textContaining('Committed'), findsWidgets);
       expect(find.byKey(const Key('sync-status-card')), findsOneWidget);
       expect(transport.ackedSessions, contains('s-transfer'));
+
+      final artifact = await artifactRepo.getArtifact('s-transfer');
+      expect(artifact, isNotNull);
+      expect(artifact!.sessionUuid, 's-transfer');
+      expect(artifact.byteLength, 128);
+      expect(artifact.committedAt, isNotNull);
+      expect(artifact.verifiedAt, isNotNull);
+
+      final reportButton = find.descendant(
+        of: find.byKey(const ValueKey<String>('session-s-transfer')),
+        matching: find.widgetWithText(OutlinedButton, 'View report'),
+      );
+      await tester.tap(reportButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Session Report'), findsOneWidget);
+      expect(find.textContaining('Sync state: committed'), findsOneWidget);
+      expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
     });
   });
 }

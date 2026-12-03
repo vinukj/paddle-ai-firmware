@@ -63,6 +63,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Session Report'), findsOneWidget);
+      expect(find.textContaining('Sync state: committed'), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-label')), findsOneWidget);
       expect(find.byKey(const Key('no-ml-claims-label')), findsOneWidget);

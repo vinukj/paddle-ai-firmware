@@ -3,8 +3,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../../data/repositories/in_memory_session_repository.dart';
+import '../../data/repositories/in_memory_sync_artifact_repository.dart';
 import '../../domain/entities/session.dart';
 import '../../domain/repositories/session_repository.dart';
+import '../../domain/repositories/sync_artifact_repository.dart';
 import '../../sync/session_sync_orchestrator.dart';
 import '../../sync/sync_state.dart';
 import '../../sync/sync_transport.dart';
@@ -20,6 +22,7 @@ class SyncCenterScreen extends StatefulWidget {
   const SyncCenterScreen({
     super.key,
     this.sessionRepository,
+    this.syncArtifactRepository,
     this.syncOrchestrator,
     this.syncTransport,
     this.syncDeviceId = 'paddle-dev-001',
@@ -29,6 +32,10 @@ class SyncCenterScreen extends StatefulWidget {
   /// Persistence boundary used by this screen. Defaults to an in-memory
   /// repository seeded with sample sessions for skeleton/demo use.
   final SessionRepository? sessionRepository;
+
+  /// Raw sync artifact persistence boundary. Defaults to an in-memory fake
+  /// for skeleton/demo use when the screen owns orchestration.
+  final SyncArtifactRepository? syncArtifactRepository;
 
   /// Optional injected orchestrator. When provided, it is used for sync actions.
   final SessionSyncOrchestrator? syncOrchestrator;
@@ -53,6 +60,7 @@ class SyncCenterScreen extends StatefulWidget {
 
 class _SyncCenterScreenState extends State<SyncCenterScreen> {
   late final SessionRepository _repository;
+  late final SyncArtifactRepository _artifactRepository;
   late Future<List<Session>> _sessionsFuture;
   SessionSyncOrchestrator? _orchestrator;
   SyncTransport? _transport;
@@ -64,6 +72,8 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
   void initState() {
     super.initState();
     _repository = widget.sessionRepository ?? InMemorySessionRepository();
+    _artifactRepository =
+        widget.syncArtifactRepository ?? InMemorySyncArtifactRepository();
     _configureSyncDependencies();
     _sessionsFuture = _loadSessions();
   }
@@ -86,6 +96,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         deviceId: widget.syncDeviceId,
         transport: transport,
         repository: _repository,
+        artifactRepository: _artifactRepository,
       );
       return;
     }
@@ -96,6 +107,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         deviceId: widget.syncDeviceId,
         transport: widget.syncTransport!,
         repository: _repository,
+        artifactRepository: _artifactRepository,
       );
     }
   }
@@ -167,6 +179,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
           deviceId: widget.syncDeviceId,
           transport: transport,
           repository: _repository,
+          artifactRepository: _artifactRepository,
         );
       }
       final activeOrchestrator = _orchestrator!;

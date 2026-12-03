@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
+import 'package:paddle_mobile/data/repositories/in_memory_sync_artifact_repository.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
 import 'package:paddle_mobile/protocol/candidate_event_record_v0.dart';
 import 'package:paddle_mobile/sync/session_sync_orchestrator.dart';
@@ -91,6 +92,7 @@ void main() {
   group('SessionSyncOrchestrator (mock transport + in-memory repo)', () {
     test('syncs a session: transfer -> verify -> commit -> ack -> can delete', () async {
       final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
       final transport = MockSyncTransport(deviceId: 'dev1');
       final sessionId = 'sess-1';
 
@@ -116,6 +118,7 @@ void main() {
         deviceId: 'dev1',
         transport: transport,
         repository: repo,
+        artifactRepository: artifactRepo,
       );
 
       final session = _testSession(sessionId: sessionId, deviceId: 'dev1');
@@ -132,6 +135,15 @@ void main() {
       final stored = await repo.getSession(sessionId);
       expect(stored, isNotNull);
       expect(stored!.sessionUuid, sessionId);
+
+      final artifact = await artifactRepo.getArtifact(sessionId);
+      expect(artifact, isNotNull);
+      expect(artifact!.sessionUuid, sessionId);
+      expect(artifact.pathOrBlobRef, 'tmp/$sessionId.bin');
+      expect(artifact.byteLength, 6);
+      expect(artifact.chunkBitmap, '11');
+      expect(artifact.verifiedAt, isNotNull);
+      expect(artifact.committedAt, isNotNull);
 
       await orchestrator.acknowledgeCommitted(sessionId);
       expect(orchestrator.stateMachine.state, SyncState.synced);

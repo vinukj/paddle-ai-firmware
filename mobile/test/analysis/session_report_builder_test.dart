@@ -128,5 +128,38 @@ void main() {
       final report = await SessionReportBuilder(sessionRepository: repo).build('missing');
       expect(report, isNull);
     });
+
+    test('deterministic report uses committed repo data', () async {
+      final repo = InMemorySessionRepository();
+      await repo.saveCommittedSession(_session());
+      await repo.saveCandidateEvents(<CandidateEvent>[
+        _event(seq: 2, qualityFlags: 1),
+        _event(seq: 1),
+      ]);
+
+      final builder = SessionReportBuilder(sessionRepository: repo);
+      final a = await builder.build('s1');
+      final b = await builder.build('s1');
+
+      expect(a, isNotNull);
+      expect(b, isNotNull);
+      expect(a!.candidateEventCount, b!.candidateEventCount);
+      expect(a.crcOkCount, b.crcOkCount);
+      expect(a.qualityFlaggedEventCount, b.qualityFlaggedEventCount);
+      expect(a.metrics.length, b.metrics.length);
+      for (var i = 0; i < a.metrics.length; i++) {
+        expect(a.metrics[i].metricName, b.metrics[i].metricName);
+        expect(a.metrics[i].value, b.metrics[i].value);
+        expect(a.metrics[i].denominator, b.metrics[i].denominator);
+        expect(a.metrics[i].sampleCount, b.metrics[i].sampleCount);
+        expect(a.metrics[i].evidenceClass, b.metrics[i].evidenceClass);
+      }
+
+      // Report reflects committed repository data updates.
+      await repo.saveCandidateEvents(<CandidateEvent>[_event(seq: 3)]);
+      final c = await builder.build('s1');
+      expect(c, isNotNull);
+      expect(c!.candidateEventCount, 3);
+    });
   });
 }

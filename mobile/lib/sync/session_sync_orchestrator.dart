@@ -10,6 +10,7 @@ import '../domain/entities/candidate_event.dart';
 import '../domain/entities/raw_sync_artifact.dart';
 import '../domain/entities/session.dart';
 import '../domain/repositories/session_repository.dart';
+import '../domain/repositories/sync_artifact_repository.dart';
 import '../protocol/candidate_event_record_v0.dart';
 import '../protocol/protocol_constants.dart';
 import 'sync_chunk.dart';
@@ -23,12 +24,14 @@ class SessionSyncOrchestrator {
     required this.deviceId,
     required this.transport,
     required this.repository,
+    this.artifactRepository,
     SyncSessionStateMachine? stateMachine,
   }) : stateMachine = stateMachine ?? SyncSessionStateMachine();
 
   final String deviceId;
   final SyncTransport transport;
   final SessionRepository repository;
+  final SyncArtifactRepository? artifactRepository;
   final SyncSessionStateMachine stateMachine;
 
   /// In-memory cursor store (per session) for stubbed orchestration.
@@ -114,14 +117,11 @@ class SessionSyncOrchestrator {
       sessionId: sessionId,
     );
 
-    // Commit local (stub): persist session + decoded events.
+    // Commit local (stub): persist session + decoded events + raw artifact.
     stateMachine.transitionTo(SyncState.committingLocal, reason: 'commit local');
     await repository.saveCandidateEvents(decodedEvents);
     await repository.saveCommittedSession(sessionMetadata);
-
-    // TODO(M1/M2): persist RawSyncArtifact in repository once modeled.
-    // Constructed here as a stub hook point for future wiring.
-    RawSyncArtifact(
+    final artifact = RawSyncArtifact(
       sessionUuid: sessionId,
       pathOrBlobRef: rawArtifactPathOrRef,
       byteLength: artifactBytes.length,
@@ -130,6 +130,7 @@ class SessionSyncOrchestrator {
       verifiedAt: DateTime.now(),
       committedAt: DateTime.now(),
     );
+    await artifactRepository?.saveArtifact(artifact);
 
     stateMachine.transitionTo(SyncState.awaitingDeviceAck, reason: 'await device ack');
   }
