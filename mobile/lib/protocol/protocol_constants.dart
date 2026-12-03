@@ -35,8 +35,50 @@ class ProtocolV0Draft {
   static const int qualityFlagsOffset = 60; // u16
 }
 
-/// CRC parameters are intentionally undefined until protocol spec is frozen.
-/// TODO(protocol): define CRC-16 polynomial/init/refin/refout/xorout/check.
-class Crc16SpecPlaceholder {
-  const Crc16SpecPlaceholder._();
+/// PLACEHOLDER CRC-16 parameters - NOT PROTOCOL-FINAL.
+///
+/// The protocol spec must pin polynomial, init, refin/refout, xorout, and a
+/// canonical check value before Phase 1 release. Until then, this placeholder
+/// keeps codec/tests deterministic and clearly marked as draft.
+///
+/// Placeholder: CRC-16/CCITT-FALSE-like params (NOT final protocol choice).
+class Crc16Placeholder {
+  const Crc16Placeholder._();
+
+  static const String name = 'CRC-16/CCITT-FALSE';
+  static const int poly = 0x1021;
+  static const int init = 0xFFFF;
+  static const bool refin = false;
+  static const bool refout = false;
+  static const int xorout = 0x0000;
+  static const bool isFinal = false;
+
+  /// Computes the draft placeholder CRC-16 over [bytes].
+  ///
+  /// WARNING: NOT protocol-final. Replace when protocol/schema/v0.md fixes
+  /// CRC parameters and golden vectors are regenerated.
+  static int compute(List<int> bytes, {int start = 0, int? end}) {
+    final endIndex = end ?? bytes.length;
+    var crc = init;
+    for (var i = start; i < endIndex; i++) {
+      crc ^= (bytes[i] & 0xFF) << 8;
+      for (var bit = 0; bit < 8; bit++) {
+        if ((crc & 0x8000) != 0) {
+          crc = ((crc << 1) ^ poly) & 0xFFFF;
+        } else {
+          crc = (crc << 1) & 0xFFFF;
+        }
+      }
+    }
+    return crc ^ xorout;
+  }
+
+  /// Computes placeholder CRC over the canonical event-record coverage.
+  static int computeEventRecord(List<int> bytes) {
+    return compute(
+      bytes,
+      start: ProtocolV0Draft.crcCoverStart,
+      end: ProtocolV0Draft.crcCoverEndExclusive,
+    );
+  }
 }

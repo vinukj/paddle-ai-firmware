@@ -1,0 +1,66 @@
+{
+  "description": "DRAFT example only - not a validated golden vector. Field scales/CRC params are TBD per protocol/schema/v0.md and docs/paddle.md. Do not use as cross-language test oracle until reviewed and frozen.",
+  "schema_version": 0,
+  "record_type": "candidate_event",
+  "bytes_hex": "00000100000039300000a40178008c00a000e80338ff2c01a00f6400e0fc2c0178005a008403c8002c01c2010a00fbff14000000000000800000000000004b99",
+  "fields": {
+    "schema_version": 0,
+    "event_flags": 0,
+    "event_sequence": 1,
+    "event_start_ms": 12345,
+    "total_event_duration_ms": 420,
+    "preparation_duration_ms": 120,
+    "forward_phase_duration_ms": 140,
+    "follow_through_duration_ms": 160,
+    "peak_gyro_xyz_raw": [
+      1000,
+      -200,
+      300
+    ],
+    "peak_accel_xyz_raw": [
+      4000,
+      100,
+      -800
+    ],
+    "gyro_rms_xyz_raw": [
+      300,
+      120,
+      90
+    ],
+    "accel_rms_xyz_raw": [
+      900,
+      200,
+      300
+    ],
+    "peak_jerk_proxy_raw": 450,
+    "attitude_delta_xyz_raw": [
+      10,
+      -5,
+      20
+    ],
+    "audio_envelope_peak_raw": 0,
+    "audio_transient_band_energy_raw": 0,
+    "audio_imu_transient_offset_ms": -32768,
+    "post_transient_ringdown_raw": 0,
+    "pre_event_noise_energy_raw": 0,
+    "quality_flags": 0,
+    "crc16": 39243
+  },
+  "notes": [
+    "All raw values are placeholders; physical units/scales must be declared in session header.",
+    "audio/imu transient offset uses -32768 as unavailable sentinel candidate - confirm in schema review.",
+    "CRC16 must be computed once CRC parameters are frozen."
+  ],
+  "crc16_placeholder": {
+    "name": "CRC-16/CCITT-FALSE",
+    "poly": "0x1021",
+    "init": "0xffff",
+    "refin": false,
+    "refout": false,
+    "xorout": "0x0",
+    "coverage": "bytes 0-61",
+    "stored_as": "u16 little-endian at bytes 62-63",
+    "final": false,
+    "note": "DRAFT placeholder only. Replace when protocol CRC params are frozen."
+  }
+}

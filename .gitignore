@@ -7,3 +7,5 @@
 logs/
 .lib_backup/
 get-platformio.py
+__pycache__/
+*.pyc

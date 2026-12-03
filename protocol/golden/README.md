@@ -2,7 +2,7 @@
 
 Golden vectors are the shared cross-validation contract for protocol encoding/decoding. They prevent firmware and Flutter from drifting on offsets, endianness, CRC, units, and flag semantics.
 
-**Status:** Planned — no binary vectors committed yet. Create vectors when schema v0 fields/CRC parameters are fixed enough for deterministic encoding.
+**Status:** Draft — first draft example vector added. CRC parameters are still **TBD / placeholder**; do not treat as protocol-final. Create finalized vectors when schema v0 fields/CRC parameters are fixed.
 
 ## Purpose
 
@@ -15,7 +15,8 @@ Golden vectors are the shared cross-validation contract for protocol encoding/de
 
 | Vector | Description | Expected assertions | Status |
 |---|---|---|---|
-| `event_valid_v0.bin` + `.json` | Canonical valid 64-byte event record with known field values | All fields decode; CRC matches; offsets/sizes correct | Planned |
+| `candidate-event-v0-example.bin` + `.json` | Draft 64-byte candidate event example with known field values | All fields decode/encode round-trip; offsets/sizes correct; placeholder CRC matches (NOT protocol-final) | Draft example |
+| `event_valid_v0.bin` + `.json` | Canonical validated 64-byte event record with frozen CRC params | All fields decode; final CRC matches; offsets/sizes correct | Planned (after CRC freeze) |
 | `event_audio_unavailable_v0.bin` | Audio fields reserved/sentinel, audio-unavailable flags set | Audio fields interpreted as unavailable; CRC matches | Planned |
 | `event_clipped_v0.bin` | Accel/gyro clipping flags set, peak values at configured limits | Quality flags decode; clipping visible | Planned |
 | `event_attitude_invalid_v0.bin` | Attitude delta invalid/fusion unreliable flag set | Attitude fields treated as invalid by readers | Planned |
@@ -40,7 +41,17 @@ Each vector should include:
 - Do not hand-edit binary vectors without regenerating metadata and verifying checksums.
 - Vectors must not contain real user data; use synthetic/anonymized fixtures only.
 
-## Dependencies before committing vectors
+## Draft tooling
+
+- `generate_v0_candidate_event.py` — documented draft encoder/decoder for the 64-byte candidate event record. Generates/validates `candidate-event-v0-example.bin` from the JSON fields.
+  - `python3 protocol/golden/generate_v0_candidate_event.py --write`
+  - `python3 protocol/golden/generate_v0_candidate_event.py --check`
+- `../tests/test_candidate_event_v0.py` — Python draft codec test harness (golden round-trip, corruption check, placeholder CRC marked non-final).
+  - `python3 protocol/tests/test_candidate_event_v0.py`
+- `../tests/test_candidate_event_v0.c` — simple C draft codec test harness (explicit LE encode/decode, golden check, placeholder CRC).
+  - `cc -std=c11 -Wall -Wextra -Werror protocol/tests/test_candidate_event_v0.c -o /tmp/test_candidate_event_v0 && /tmp/test_candidate_event_v0`
+
+## Dependencies before committing finalized vectors
 
 - [ ] Fix CRC-16 parameters and canonical check value.
 - [ ] Freeze/review event record field semantics and flag bit assignments.
