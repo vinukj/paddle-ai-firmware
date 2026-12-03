@@ -80,8 +80,8 @@ paddle_journal_status_t paddle_flash_journal_configure(const paddle_flash_journa
 
 /**
  * Initialize flash backend and perform recovery scan.
- * TODO(phase0): read/scan journal region; rebuild committed/write cursors;
- * detect incomplete tail; never trust corrupt uncommitted data.
+ * DRAFT: performs linear scan over qspi_flash; rebuilds committed/write cursors;
+ * detects incomplete/corrupt tail. NOT hardware-verified; sync/barrier policy TBD.
  */
 paddle_journal_status_t paddle_flash_journal_init(void);
 
@@ -89,26 +89,30 @@ paddle_journal_status_t paddle_flash_journal_init(void);
  * Append an encoded event record. Record becomes logically committed only per
  * checkpoint policy (TBD) — but bytes already written must never be overwritten
  * in a way that loses previously committed records.
- * TODO(phase0): enforce append-only write cursor, erase state checks, overflow.
+ * DRAFT: append-only write cursor, overflow flag, CRC placeholder. Erase/program
+ * constraints and durability barriers TBD.
  */
 paddle_journal_status_t paddle_flash_journal_append_event(const uint8_t *record, size_t len);
 
 /**
  * Persist checkpoint metadata and make prior appends durable per policy (TBD).
- * TODO(phase0): define checkpoint record format, CRC, and sync/barrier behavior.
+ * DRAFT: writes checkpoint frame with CRC placeholder and calls qspi sync. Final
+ * checkpoint format, CRC params, and sync/barrier behavior TBD.
  */
 paddle_journal_status_t paddle_flash_journal_checkpoint(void);
 
 /**
  * Get current backend info (for diagnostics / future BLE session index).
+ * DRAFT: reports runtime counters; recovered_from_power_loss indicates tail discard.
  */
 paddle_journal_status_t paddle_flash_journal_get_info(paddle_flash_journal_info_t *out);
 
 /**
  * Format/erase journal region.
  * DANGEROUS: destroys local data; intended for explicit provisioning/debug only.
- * TODO(phase0): define authorization/confirmation requirements; never call from
- * normal sync path without explicit user intent and sync-state checks.
+ * DRAFT: erases region in erase units via qspi. Authorization/confirmation and
+ * sync-state checks are REQUIRED before any real use; never call from normal sync
+ * path without explicit user intent.
  */
 paddle_journal_status_t paddle_flash_journal_format(void);
 
