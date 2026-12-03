@@ -158,6 +158,39 @@ typedef struct {
 // and parsers with version tags, field sizes, and CRC/checksum as needed.
 
 // ---------------------------------------------------------------------------
+// DRAFT: session index serialization/deserialization placeholders (bounds-safe).
+// Layouts/checksums/version tags are TBD and MUST be frozen in protocol/.
+// ---------------------------------------------------------------------------
+#define PADDLE_BLE_SESSION_INDEX_ENTRY_SER_VER 0u
+#define PADDLE_BLE_SESSION_INDEX_PAGE_SER_VER  0u
+
+// Returns 0 on success, -1 on invalid args/bounds. No allocation.
+// Encoded size is always PADDLE_BLE_SESSION_INDEX_ENTRY_SERIALIZED_MAX bytes (padded TBD).
+int paddle_ble_session_index_entry_serialize(uint8_t out[PADDLE_BLE_SESSION_INDEX_ENTRY_SERIALIZED_MAX],
+                                             const paddle_ble_session_index_entry_t *entry);
+
+// Returns 0 on success, -1 on invalid args/bounds or unknown version (when enforced).
+int paddle_ble_session_index_entry_deserialize(paddle_ble_session_index_entry_t *entry,
+                                               const uint8_t in[PADDLE_BLE_SESSION_INDEX_ENTRY_SERIALIZED_MAX]);
+
+// Returns 0 on success, -1 on invalid args/bounds. out_len is set when non-NULL.
+// The encoded format is draft/TBD (versioned header + entries). Caller must pass
+// a buffer of at least PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX bytes.
+int paddle_ble_session_index_page_serialize(uint8_t *out,
+                                            size_t out_cap,
+                                            size_t *out_len,
+                                            const paddle_ble_session_index_page_t *page);
+
+// Returns 0 on success, -1 on invalid args/bounds/overflow. Parses a draft/TBD
+// serialized page into `page`. Entries beyond PADDLE_BLE_MAX_SESSION_INDEX are rejected.
+int paddle_ble_session_index_page_deserialize(paddle_ble_session_index_page_t *page,
+                                              const uint8_t *in,
+                                              size_t in_len);
+
+// Helper: validate a page query (bounds only). Returns 0 if valid, -1 otherwise.
+int paddle_ble_session_index_query_validate(const paddle_ble_session_index_query_t *query);
+
+// ---------------------------------------------------------------------------
 // Transfer/status skeletons (§6: transfer control, chunked data, status/errors).
 // ---------------------------------------------------------------------------
 

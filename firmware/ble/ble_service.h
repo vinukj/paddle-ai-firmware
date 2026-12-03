@@ -57,6 +57,45 @@ const paddle_ble_gatt_service_desc_t *paddle_ble_gatt_get_service_desc(void);
 int paddle_ble_gatt_service_init(void); // idempotent; may be called by paddle_ble_init
 int paddle_ble_gatt_poll(void);         // non-blocking GATT event/notify placeholder
 
+// ---------------------------------------------------------------------------
+// DRAFT: GATT characteristic read/notify handler stubs (non-blocking).
+// These are stack-agnostic placeholders for Phase 2 prep; they validate bounds,
+// never block, and never access flash/sensors directly.
+// TODO(Phase 2): bind to selected BLE stack callbacks; enforce auth/MTU/ATT MTU.
+// ---------------------------------------------------------------------------
+
+typedef enum {
+    PADDLE_BLE_GATT_STATUS_OK = 0,
+    PADDLE_BLE_GATT_STATUS_INVALID_ARG = -1,
+    PADDLE_BLE_GATT_STATUS_NOT_FOUND = -2,
+    PADDLE_BLE_GATT_STATUS_NOT_PERMITTED = -3,
+    PADDLE_BLE_GATT_STATUS_NO_MEM = -4,
+    PADDLE_BLE_GATT_STATUS_BUSY = -5,
+    PADDLE_BLE_GATT_STATUS_UNSUPPORTED = -6,
+} paddle_ble_gatt_status_t;
+
+// Read handler stub: fills out with serialized characteristic value (DRAFT/TBD).
+// att_offset supports bounded long-read style offset; returns bytes written in out_len.
+// Returns PADDLE_BLE_GATT_STATUS_OK on success.
+paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
+                                                     uint16_t att_offset,
+                                                     uint8_t *out,
+                                                     size_t out_cap,
+                                                     size_t *out_len);
+
+// Notify handler stub: validates payload bounds and records a draft notification
+// intent. Non-blocking; does not perform radio I/O.
+// TODO(Phase 2): enqueue into stack notify buffer / check CCCD / MTU.
+paddle_ble_gatt_status_t paddle_ble_gatt_handle_notify(const char *char_uuid,
+                                                       const uint8_t *payload,
+                                                       size_t payload_len);
+
+// Write handler stub (transfer control placeholder). Validates bounds only.
+// TODO(Phase 2): decode commands, enforce state machine and auth.
+paddle_ble_gatt_status_t paddle_ble_gatt_handle_write(const char *char_uuid,
+                                                      const uint8_t *payload,
+                                                      size_t payload_len);
+
 #ifdef __cplusplus
 }
 #endif
