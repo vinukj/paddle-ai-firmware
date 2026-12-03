@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 /// Protocol v0 draft constants grounded in docs/paddle.md §5.
 ///
 /// DRAFT / NOT FROZEN: freeze only after first device-to-app prototype,
@@ -80,5 +82,85 @@ class Crc16Placeholder {
       start: ProtocolV0Draft.crcCoverStart,
       end: ProtocolV0Draft.crcCoverEndExclusive,
     );
+  }
+
+  /// Computes placeholder CRC-16 over the draft session header coverage.
+  /// WARNING: NOT protocol-final.
+  static int computeSessionHeader(List<int> bytes) {
+    return compute(
+      bytes,
+      start: 0,
+      end: SessionHeaderV0DraftLayout.crcCoverEndExclusive,
+    );
+  }
+
+  /// Computes placeholder CRC-16 over the draft session trailer coverage.
+  /// WARNING: NOT protocol-final.
+  static int computeSessionTrailer(List<int> bytes) {
+    return compute(
+      bytes,
+      start: 0,
+      end: SessionTrailerV0DraftLayout.crc16CoverEndExclusive,
+    );
+  }
+}
+
+/// DRAFT v0 session header layout constants (128 bytes). NOT FROZEN.
+class SessionHeaderV0DraftLayout {
+  const SessionHeaderV0DraftLayout._();
+
+  static const int size = 128;
+  static const String magic = 'PDSH';
+  static const int crcCoverEndExclusive = 124; // bytes 0-123
+  static const int crcOffset = 124; // u16 LE
+}
+
+/// DRAFT v0 session trailer/checkpoint layout constants (64 bytes). NOT FROZEN.
+class SessionTrailerV0DraftLayout {
+  const SessionTrailerV0DraftLayout._();
+
+  static const int size = 64;
+  static const String magic = 'PDST';
+  static const int crc16CoverEndExclusive = 60; // bytes 0-59
+  static const int crc16Offset = 60; // u16 LE
+  static const int digestOffset = 40; // u32 LE, DRAFT placeholder
+  static const int digestCoverEndExclusive = 40; // DRAFT example coverage: bytes 0-39 with digest+CRC16 zeroed
+}
+
+/// PLACEHOLDER CRC-32/ISO-HDLC for draft session trailer digest field.
+/// WARNING: NOT protocol-final. Algorithm/coverage TBD before Phase 1.
+class Crc32Placeholder {
+  const Crc32Placeholder._();
+
+  static const String name = 'CRC-32/ISO-HDLC';
+  static const int polyReflected = 0xEDB88320;
+  static const int init = 0xFFFFFFFF;
+  static const int xorout = 0xFFFFFFFF;
+  static const bool isFinal = false;
+
+  static int compute(List<int> bytes, {int start = 0, int? end}) {
+    final endIndex = end ?? bytes.length;
+    var crc = init;
+    for (var i = start; i < endIndex; i++) {
+      crc ^= (bytes[i] & 0xFF);
+      for (var bit = 0; bit < 8; bit++) {
+        if ((crc & 1) != 0) {
+          crc = (crc >>> 1) ^ polyReflected;
+        } else {
+          crc = crc >>> 1;
+        }
+      }
+    }
+    return (crc ^ xorout) & 0xFFFFFFFF;
+  }
+
+  /// DRAFT example session digest coverage only: bytes 0-39 with digest+CRC16
+  /// zeroed. NOT protocol-final.
+  static int computeSessionTrailerDigest(List<int> bytes) {
+    final tmp = Uint8List.fromList(bytes);
+    final bd = ByteData.sublistView(tmp);
+    bd.setUint32(SessionTrailerV0DraftLayout.digestOffset, 0, Endian.little);
+    bd.setUint16(SessionTrailerV0DraftLayout.crc16Offset, 0, Endian.little);
+    return compute(tmp, start: 0, end: SessionTrailerV0DraftLayout.digestCoverEndExclusive);
   }
 }
