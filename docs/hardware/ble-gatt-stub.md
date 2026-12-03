@@ -7,10 +7,10 @@
 
 ## Files
 
-- `firmware/ble/ble_gatt.h` — draft GATT UUID placeholders, device info skeleton, session index skeleton, transfer/status enums and structs.
-- `firmware/ble/ble_service.h` — non-blocking BLE service interface: init/advertise/poll/status plus device info/session index/transfer status snapshot accessors.
-- `firmware/ble/ble_service.c` — stub implementation with placeholder state; no radio/stack dependency.
-- `firmware/ble/ble_service_smoke_test.c` — host C smoke test for stub API.
+- `firmware/ble/ble_gatt.h` — draft GATT UUID placeholders, GATT service/characteristic descriptor placeholders, device info skeleton, session index entry/query/page structs, transfer/status enums, and serialization TODOs.
+- `firmware/ble/ble_service.h` — non-blocking BLE service interface: init/advertise/poll/status, device info/session index/transfer snapshots, session index page placeholder, and non-blocking GATT service placeholders.
+- `firmware/ble/ble_service.c` — stub implementation with placeholder state and draft GATT service descriptor table; no radio/stack dependency.
+- `firmware/ble/ble_service_smoke_test.c` — host C smoke test for stub API, GATT descriptor placeholders, and session index paging placeholder.
 
 ## GATT Capabilities Mapped (draft)
 
@@ -18,11 +18,12 @@ Per `docs/paddle.md` §6 required capabilities:
 
 | Capability | Stub representation | TODO |
 |---|---|---|
-| Device information | `paddle_ble_device_info_t`, `PADDLE_BLE_UUID_CHAR_DEVICE_INFO` | Populate from build/board/battery/capabilities; freeze encoding. |
-| Session index | `paddle_ble_session_index_t`, `PADDLE_BLE_UUID_CHAR_SESSION_INDEX` | Back by journal metadata; paging/range; immutable digest. |
+| Device information | `paddle_ble_device_info_t`, capability flag placeholders, `PADDLE_BLE_UUID_CHAR_DEVICE_INFO` | Populate from build/board/battery/capabilities; freeze fixed-byte encoding and endianness. |
+| Session index | `paddle_ble_session_index_entry_t`, `paddle_ble_session_index_t`, `paddle_ble_session_index_query_t`, `paddle_ble_session_index_page_t`, `PADDLE_BLE_UUID_CHAR_SESSION_INDEX` | Back by journal metadata; paging/range; immutable digest; define serialization/version/CRC. |
 | Transfer control | `paddle_ble_transfer_status_t`, `PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL` | Define commands, resume cursor semantics, commit ACK. |
 | Data characteristic(s) | `PADDLE_BLE_UUID_CHAR_DATA_CHUNK` | Chunk header, per-chunk CRC, idempotent resume by `(device_id, session_id, event_sequence)`. |
 | Status/errors | `paddle_ble_error_t`, `PADDLE_BLE_UUID_CHAR_STATUS_ERROR` | Map to protocol error codes and GATT behavior. |
+| GATT service placeholders | `paddle_ble_gatt_service_desc_t`, `paddle_ble_gatt_*` stubs | Bind to selected stack after Phase 0 spike; keep registration/dispatch non-blocking. |
 
 ## BLE Stack Selection (TODO, Phase 0 gate)
 
