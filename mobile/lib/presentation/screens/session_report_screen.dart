@@ -4,22 +4,26 @@ import '../../analysis/session_report.dart';
 import '../../analysis/session_report_builder.dart';
 import '../../domain/entities/session_metric.dart';
 import '../../domain/repositories/session_repository.dart';
+import '../../domain/repositories/sync_artifact_repository.dart';
 
 /// Session report skeleton (§7, M3).
 ///
-/// Deterministic report from committed session/events via repository boundaries.
-/// No ML claims; clearly labeled pending validation.
+/// Deterministic report from committed session/events and optional raw sync
+/// artifact references via repository boundaries. No ML claims; clearly labeled
+/// pending validation.
 class SessionReportScreen extends StatefulWidget {
   const SessionReportScreen({
     super.key,
     required this.sessionUuid,
     required this.sessionRepository,
+    this.syncArtifactRepository,
     this.reportBuilder,
     this.title = 'Session Report',
   });
 
   final String sessionUuid;
   final SessionRepository sessionRepository;
+  final SyncArtifactRepository? syncArtifactRepository;
   final SessionReportBuilder? reportBuilder;
   final String title;
 
@@ -35,7 +39,10 @@ class _SessionReportScreenState extends State<SessionReportScreen> {
   void initState() {
     super.initState();
     _builder = widget.reportBuilder ??
-        SessionReportBuilder(sessionRepository: widget.sessionRepository);
+        SessionReportBuilder(
+          sessionRepository: widget.sessionRepository,
+          syncArtifactRepository: widget.syncArtifactRepository,
+        );
     _reportFuture = _builder.build(widget.sessionUuid);
   }
 
@@ -81,6 +88,8 @@ class _ReportBody extends StatelessWidget {
         _PendingValidationBanner(report: report),
         const SizedBox(height: 12),
         _SessionSummaryCard(report: report),
+        const SizedBox(height: 12),
+        _RawSyncArtifactCard(report: report),
         const SizedBox(height: 12),
         _DeterministicCountsCard(report: report),
         const SizedBox(height: 12),
@@ -164,6 +173,70 @@ class _SessionSummaryCard extends StatelessWidget {
   Widget _row(String label, String value) => Padding(
         padding: const EdgeInsets.only(bottom: 4),
         child: Text('$label: $value'),
+      );
+}
+
+class _RawSyncArtifactCard extends StatelessWidget {
+  const _RawSyncArtifactCard({required this.report});
+
+  final SessionReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final artifact = report.rawSyncArtifact;
+    return Card(
+      key: const Key('raw-sync-artifact-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Raw sync artifact (committed repo data)',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Source: committed local artifact store. Raw bytes/reference only; no ML claims.',
+              key: const Key('raw-sync-artifact-no-ml-label'),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            if (artifact == null)
+              const Text(
+                'Artifact status: not found',
+                key: Key('raw-sync-artifact-status'),
+              )
+            else ...[
+              _row('Artifact status', 'present'),
+              _row('Path/ref', artifact.pathOrBlobRef),
+              _row('Byte length', '${artifact.byteLength}'),
+              _row('Content digest', artifact.contentDigest),
+              _row(
+                'Verified at',
+                artifact.verifiedAt?.toIso8601String() ?? 'not recorded',
+              ),
+              _row(
+                'Committed at',
+                artifact.committedAt?.toIso8601String() ?? 'not recorded',
+              ),
+              _row(
+                'Chunk bitmap',
+                artifact.chunkBitmap ?? 'not recorded',
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Text(
+          '$label: $value',
+          key: Key('raw-sync-artifact-$label'),
+        ),
       );
 }
 

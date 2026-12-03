@@ -1,17 +1,25 @@
 import '../domain/entities/candidate_event.dart';
+import '../domain/entities/raw_sync_artifact.dart';
 import '../domain/entities/session.dart';
 import '../domain/entities/session_metric.dart';
 import '../domain/repositories/session_repository.dart';
+import '../domain/repositories/sync_artifact_repository.dart';
 import 'session_report.dart';
 
 /// Builds deterministic session report skeletons from repository boundaries.
 ///
-/// No ML claims. Any model-backed/classification output is marked pending
-/// validation and is not presented as validated truth.
+/// Uses committed session metadata, decoded candidate events, and optional raw
+/// sync artifact references from local repositories. No ML claims; any
+/// model-backed/classification output is marked pending validation and is not
+/// presented as validated truth.
 class SessionReportBuilder {
-  const SessionReportBuilder({required this.sessionRepository});
+  const SessionReportBuilder({
+    required this.sessionRepository,
+    this.syncArtifactRepository,
+  });
 
   final SessionRepository sessionRepository;
+  final SyncArtifactRepository? syncArtifactRepository;
 
   static const String pendingValidationLabel =
       'Pending validation: deterministic skeleton only. '
@@ -21,12 +29,18 @@ class SessionReportBuilder {
     final session = await sessionRepository.getSession(sessionUuid);
     if (session == null) return null;
     final events = await sessionRepository.listCandidateEvents(sessionUuid);
-    return buildFromSessionAndEvents(session: session, events: events);
+    final artifact = await syncArtifactRepository?.getArtifact(sessionUuid);
+    return buildFromSessionAndEvents(
+      session: session,
+      events: events,
+      rawSyncArtifact: artifact,
+    );
   }
 
   SessionReport buildFromSessionAndEvents({
     required Session session,
     required List<CandidateEvent> events,
+    RawSyncArtifact? rawSyncArtifact,
   }) {
     final candidateEventCount = events.length;
     final crcOkCount = events.where((e) => e.crcOk).length;
@@ -45,6 +59,10 @@ class SessionReportBuilder {
         '$qualityFlaggedEventCount event(s) have quality flags; inspect before interpretation.',
       if (candidateEventCount == 0)
         'No candidate events available for this session.',
+      if (rawSyncArtifact == null)
+        'No raw sync artifact reference found in committed artifact store; report uses committed session/events only.',
+      if (rawSyncArtifact != null && rawSyncArtifact.committedAt == null)
+        'Raw sync artifact is present but not marked committed; treat artifact metadata as provisional.',
     ];
 
     final metrics = <SessionMetric>[
@@ -96,6 +114,7 @@ class SessionReportBuilder {
       qualityCaveats: List<String>.unmodifiable(caveats),
       isPendingValidation: true,
       pendingValidationLabel: pendingValidationLabel,
+      rawSyncArtifact: rawSyncArtifact,
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_sync_artifact_repository.dart';
+import 'package:paddle_mobile/domain/entities/raw_sync_artifact.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
 import 'package:paddle_mobile/sync/sync_transport.dart';
 import 'package:paddle_mobile/presentation/screens/sync_center_screen.dart';
@@ -87,7 +88,65 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Session session-001'), findsOneWidget);
+      await tester.dragUntilVisible(
+        find.text('Session session-002'),
+        find.byType(ListView),
+        const Offset(0, -300),
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Session session-002'), findsOneWidget);
+    });
+
+    testWidgets('shows artifact and commit status clearly for sessions',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session(uuid: 's-committed', syncState: SessionSyncState.committed),
+      );
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's-committed',
+          pathOrBlobRef: 'demo/s-committed.bin',
+          byteLength: 123,
+          contentDigest: 'sha256:s-committed',
+          verifiedAt: DateTime.utc(2026, 1, 1),
+          committedAt: DateTime.utc(2026, 1, 1, 0, 1),
+        ),
+      );
+      await repo.saveCommittedSession(
+        _session(
+          uuid: 's-transferred',
+          syncState: SessionSyncState.transferred,
+          integrityStatus: 'transferred',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Artifact status:'), findsWidgets);
+      expect(find.textContaining('Commit status:'), findsWidgets);
+      expect(find.textContaining('Committed artifact present'), findsOneWidget);
+      expect(
+        find.textContaining('Durably committed (artifact+session)'),
+        findsOneWidget,
+      );
+      await tester.dragUntilVisible(
+        find.text('Session s-transferred'),
+        find.byType(ListView),
+        const Offset(0, -300),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('No artifact'), findsOneWidget);
+      expect(find.textContaining('Not committed'), findsOneWidget);
     });
   });
 
@@ -153,6 +212,12 @@ void main() {
         of: find.byKey(const ValueKey<String>('session-s-transfer')),
         matching: find.widgetWithText(OutlinedButton, 'View report'),
       );
+      await tester.dragUntilVisible(
+        reportButton,
+        find.byType(ListView),
+        const Offset(0, -300),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(reportButton);
       await tester.pumpAndSettle();
 

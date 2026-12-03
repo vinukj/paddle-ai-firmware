@@ -69,9 +69,15 @@ void main() {
       expect(find.byKey(const Key('no-ml-claims-label')), findsOneWidget);
       expect(find.textContaining('No ML claims'), findsOneWidget);
       expect(find.textContaining('Pending validation'), findsWidgets);
-      expect(find.textContaining('Candidate events: 2'), findsOneWidget);
-      expect(find.textContaining('CRC-OK events: 2'), findsOneWidget);
-      expect(find.textContaining('Quality-flagged events: 1'), findsOneWidget);
+      await tester.dragUntilVisible(
+        find.text('Deterministic counts'),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Candidate events: 2'), findsOneWidget);
+      expect(find.text('CRC-OK events: 2'), findsOneWidget);
+      expect(find.text('Quality-flagged events: 1'), findsOneWidget);
       await tester.dragUntilVisible(
         find.text('Metrics (deterministic)'),
         find.byType(ListView),

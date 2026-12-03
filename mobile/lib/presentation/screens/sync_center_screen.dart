@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/repositories/in_memory_session_repository.dart';
 import '../../data/repositories/in_memory_sync_artifact_repository.dart';
+import '../../domain/entities/raw_sync_artifact.dart';
 import '../../domain/entities/session.dart';
 import '../../domain/repositories/session_repository.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
@@ -58,10 +59,15 @@ class SyncCenterScreen extends StatefulWidget {
   State<SyncCenterScreen> createState() => _SyncCenterScreenState();
 }
 
+typedef _SyncCenterData = ({
+  List<Session> sessions,
+  Map<String, RawSyncArtifact> artifactsBySession,
+});
+
 class _SyncCenterScreenState extends State<SyncCenterScreen> {
   late final SessionRepository _repository;
   late final SyncArtifactRepository _artifactRepository;
-  late Future<List<Session>> _sessionsFuture;
+  late Future<_SyncCenterData> _dataFuture;
   SessionSyncOrchestrator? _orchestrator;
   SyncTransport? _transport;
   bool _syncInProgress = false;
@@ -75,7 +81,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
     _artifactRepository =
         widget.syncArtifactRepository ?? InMemorySyncArtifactRepository();
     _configureSyncDependencies();
-    _sessionsFuture = _loadSessions();
+    _dataFuture = _loadData();
   }
 
   void _configureSyncDependencies() {
@@ -112,12 +118,33 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
     }
   }
 
-  Future<List<Session>> _loadSessions() async {
+  Future<_SyncCenterData> _loadData() async {
     if (widget.sessionRepository == null) {
       await _seedDemoSessions(_repository);
       _seedDemoTransport();
+      await _seedDemoArtifacts();
     }
-    return _repository.listSessions();
+    final sessions = await _repository.listSessions();
+    final artifacts = await _artifactRepository.listArtifacts();
+    final artifactsBySession = <String, RawSyncArtifact>{
+      for (final artifact in artifacts) artifact.sessionUuid: artifact,
+    };
+    return (sessions: sessions, artifactsBySession: artifactsBySession);
+  }
+
+  Future<void> _seedDemoArtifacts() async {
+    final existing = await _artifactRepository.getArtifact('session-001');
+    if (existing != null) return;
+    await _artifactRepository.saveArtifact(
+      RawSyncArtifact(
+        sessionUuid: 'session-001',
+        pathOrBlobRef: 'demo/session-001.bin',
+        byteLength: 4096,
+        contentDigest: 'sha256:demo-001',
+        verifiedAt: DateTime.utc(2026, 1, 1),
+        committedAt: DateTime.utc(2026, 1, 1, 0, 1),
+      ),
+    );
   }
 
   void _seedDemoTransport() {
@@ -138,9 +165,9 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
 
   Future<void> _refresh() async {
     setState(() {
-      _sessionsFuture = _repository.listSessions();
+      _dataFuture = _loadData();
     });
-    await _sessionsFuture;
+    await _dataFuture;
   }
 
   Future<void> _runDemoSync(Session session) async {
@@ -223,7 +250,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
       setState(() {
         _syncStatus =
             'Synced ${session.sessionUuid} (${activeOrchestrator.stateMachine.state.name}).';
-        _sessionsFuture = _repository.listSessions();
+        _dataFuture = _loadData();
       });
     } catch (e) {
       if (!mounted) return;
@@ -252,8 +279,8 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
           ),
         ],
       ),
-      body: FutureBuilder<List<Session>>(
-        future: _sessionsFuture,
+      body: FutureBuilder<_SyncCenterData>(
+        future: _dataFuture,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
@@ -266,7 +293,10 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
               ),
             );
           }
-          final sessions = snapshot.data ?? const <Session>[];
+          final data = snapshot.data;
+          final sessions = data?.sessions ?? const <Session>[];
+          final artifactsBySession =
+              data?.artifactsBySession ?? const <String, RawSyncArtifact>{};
           if (sessions.isEmpty) {
             return const Center(
               child: Text('No sessions found. Sync from a paired device.'),
@@ -289,8 +319,10 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                 cursor++;
               }
               final session = sessions[index - cursor];
+              final artifact = artifactsBySession[session.sessionUuid];
               return _SessionSyncCard(
                 session: session,
+                artifact: artifact,
                 canSync: !_syncInProgress &&
                     _orchestrator != null &&
                     session.syncState != SessionSyncState.committed &&
@@ -307,6 +339,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                       builder: (_) => SessionReportScreen(
                         sessionUuid: session.sessionUuid,
                         sessionRepository: _repository,
+                        syncArtifactRepository: _artifactRepository,
                       ),
                     ),
                   );
@@ -352,7 +385,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                     setState(() {
                       _syncStatus =
                           'Device copy deleted for ${session.sessionUuid}.';
-                      _sessionsFuture = _repository.listSessions();
+                      _dataFuture = _loadData();
                     });
                   } catch (e) {
                     if (!mounted) return;
@@ -418,6 +451,7 @@ class _SyncStatusCard extends StatelessWidget {
 class _SessionSyncCard extends StatelessWidget {
   const _SessionSyncCard({
     required this.session,
+    required this.artifact,
     required this.canSync,
     required this.canDeleteDeviceCopy,
     required this.onSync,
@@ -426,6 +460,7 @@ class _SessionSyncCard extends StatelessWidget {
   });
 
   final Session session;
+  final RawSyncArtifact? artifact;
   final bool canSync;
   final bool canDeleteDeviceCopy;
   final VoidCallback onSync;
@@ -434,6 +469,9 @@ class _SessionSyncCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final artifact = this.artifact;
+    final artifactStatus = _artifactStatusLabel(session, artifact);
+    final commitStatus = _commitStatusLabel(session, artifact);
     return Card(
       key: ValueKey<String>('session-${session.sessionUuid}'),
       child: Padding(
@@ -454,6 +492,32 @@ class _SessionSyncCard extends StatelessWidget {
               label: 'Sync state',
               value: _syncStateLabel(session.syncState),
             ),
+            _LabelValue(
+              label: 'Artifact status',
+              value: artifactStatus,
+            ),
+            _LabelValue(
+              label: 'Commit status',
+              value: commitStatus,
+            ),
+            if (artifact != null) ...[
+              _LabelValue(
+                label: 'Artifact bytes',
+                value: '${artifact.byteLength}',
+              ),
+              _LabelValue(
+                label: 'Artifact digest',
+                value: artifact.contentDigest,
+              ),
+              _LabelValue(
+                label: 'Artifact verified at',
+                value: artifact.verifiedAt?.toIso8601String() ?? 'not recorded',
+              ),
+              _LabelValue(
+                label: 'Artifact committed at',
+                value: artifact.committedAt?.toIso8601String() ?? 'not recorded',
+              ),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -493,6 +557,36 @@ class _SessionSyncCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  static String _artifactStatusLabel(
+    Session session,
+    RawSyncArtifact? artifact,
+  ) {
+    if (artifact == null) {
+      return session.syncState == SessionSyncState.committed
+          ? 'Missing artifact ref (committed session)'
+          : 'No artifact';
+    }
+    if (artifact.committedAt != null) return 'Committed artifact present';
+    if (artifact.verifiedAt != null) return 'Verified artifact (commit pending)';
+    return 'Artifact ref present';
+  }
+
+  static String _commitStatusLabel(Session session, RawSyncArtifact? artifact) {
+    if (session.syncState == SessionSyncState.deleted) {
+      return 'Device copy deleted; local commit record retained';
+    }
+    if (session.syncState == SessionSyncState.committed) {
+      if (artifact?.committedAt != null) {
+        return 'Durably committed (artifact+session)';
+      }
+      return 'Session committed (artifact metadata missing)';
+    }
+    if (artifact?.committedAt != null) {
+      return 'Artifact committed, session state ${session.syncState.name}';
+    }
+    return 'Not committed';
   }
 
   static String _syncStateLabel(SessionSyncState state) {

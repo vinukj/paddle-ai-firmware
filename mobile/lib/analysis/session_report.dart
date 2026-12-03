@@ -1,10 +1,13 @@
+import '../domain/entities/raw_sync_artifact.dart';
 import '../domain/entities/session.dart';
 import '../domain/entities/session_metric.dart';
 
 /// Deterministic session report skeleton.
 ///
 /// Computed from committed session metadata and decoded candidate events.
-/// No ML claims; model-backed insights are explicitly pending validation.
+/// May optionally include a raw sync artifact reference from the committed
+/// local artifact store. No ML claims; model-backed insights are explicitly
+/// pending validation.
 class SessionReport {
   const SessionReport({
     required this.session,
@@ -16,6 +19,7 @@ class SessionReport {
     required this.qualityCaveats,
     required this.isPendingValidation,
     required this.pendingValidationLabel,
+    this.rawSyncArtifact,
   });
 
   final Session session;
@@ -28,8 +32,15 @@ class SessionReport {
   final bool isPendingValidation;
   final String pendingValidationLabel;
 
+  /// Optional immutable raw sync artifact reference for the session.
+  ///
+  /// This is committed repository/artifact-store data, not an ML output.
+  final RawSyncArtifact? rawSyncArtifact;
+
   int get usableEventCount => crcOkCount;
 
   double get crcOkCoverage =>
       candidateEventCount == 0 ? 0 : crcOkCount / candidateEventCount;
+
+  bool get hasRawSyncArtifact => rawSyncArtifact != null;
 }
