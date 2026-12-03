@@ -52,11 +52,20 @@ Compatibility rules (draft):
 
 ```text
 protocol/
-  README.md              # this file: contract rules
+  README.md                                      # this file: contract rules
   schema/
-    v0.md                # draft record/session layout, flags, units
+    v0.md                                        # draft record/session/header/trailer layout, flags, units
   golden/
-    README.md            # planned golden vectors and validation intent
+    README.md                                    # golden vectors and validation intent
+    candidate-event-v0-example.{json,bin}        # draft candidate event example
+    session-header-v0-example.{json,bin}         # draft session header example (NOT FINAL)
+    session-trailer-v0-example.{json,bin}        # draft session trailer/checkpoint example (NOT FINAL)
+    generate_v0_candidate_event.py               # draft candidate event generator/check
+    generate_v0_session_header_trailer.py        # draft header/trailer generator/check
+  tests/
+    test_candidate_event_v0.py                   # Python draft candidate event tests
+    test_candidate_event_v0.c                    # C draft candidate event tests
+    test_session_header_trailer_v0.py            # Python draft header/trailer tests
 ```
 
 ## References
