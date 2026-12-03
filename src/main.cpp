@@ -9,6 +9,10 @@ LSM6DS3 imu(I2C_MODE, 0x6A);
 static bool imuOk = false;
 static uint32_t sampleCount = 0;
 static uint32_t lastSampleMs = 0;
+static uint32_t windowSampleCount = 0;
+static uint32_t windowStartMs = 0;
+static float maxAbsAx = 0, maxAbsAy = 0, maxAbsAz = 0;
+static float maxAbsGx = 0, maxAbsGy = 0, maxAbsGz = 0;
 
 void printChipInfo() {
   Serial.println("==========================================");
@@ -87,7 +91,10 @@ void setup() {
 void loop() {
   static bool ledOn = false;
   static uint32_t lastBlinkMs = 0;
+  static uint32_t lastStatusMs = 0;
   uint32_t now = millis();
+
+  if (windowStartMs == 0) windowStartMs = now;
 
   if (now - lastBlinkMs >= 500) {
     lastBlinkMs = now;
@@ -104,6 +111,7 @@ void loop() {
   if (now - lastSampleMs < 50) return;
   lastSampleMs = now;
   sampleCount++;
+  windowSampleCount++;
 
   float ax = imu.readFloatAccelX();
   float ay = imu.readFloatAccelY();
@@ -112,6 +120,13 @@ void loop() {
   float gy = imu.readFloatGyroY();
   float gz = imu.readFloatGyroZ();
   float tempC = imu.readTempC();
+
+  if (fabs(ax) > maxAbsAx) maxAbsAx = fabs(ax);
+  if (fabs(ay) > maxAbsAy) maxAbsAy = fabs(ay);
+  if (fabs(az) > maxAbsAz) maxAbsAz = fabs(az);
+  if (fabs(gx) > maxAbsGx) maxAbsGx = fabs(gx);
+  if (fabs(gy) > maxAbsGy) maxAbsGy = fabs(gy);
+  if (fabs(gz) > maxAbsGz) maxAbsGz = fabs(gz);
 
   Serial.print(now);
   Serial.print(',');
@@ -124,4 +139,18 @@ void loop() {
   Serial.print(gy, 2); Serial.print(',');
   Serial.print(gz, 2); Serial.print(',');
   Serial.println(tempC, 2);
+
+  if (now - lastStatusMs >= 5000) {
+    uint32_t elapsed = now - windowStartMs;
+    float hz = elapsed > 0 ? (windowSampleCount * 1000.0f / elapsed) : 0.0f;
+    uint8_t whoAmI = 0;
+    imu.readRegister(&whoAmI, LSM6DS3_ACC_GYRO_WHO_AM_I_REG);
+    Serial.print("STATUS,ms="); Serial.print(now);
+    Serial.print(",whoami=0x"); Serial.print(whoAmI, HEX);
+    Serial.print(",samples="); Serial.print(sampleCount);
+    Serial.print(",window_hz="); Serial.print(hz, 2);
+    Serial.print(",maxAbsA="); Serial.print(maxAbsAx, 3); Serial.print('|'); Serial.print(maxAbsAy, 3); Serial.print('|'); Serial.print(maxAbsAz, 3);
+    Serial.print(",maxAbsG="); Serial.print(maxAbsGx, 2); Serial.print('|'); Serial.print(maxAbsGy, 2); Serial.print('|'); Serial.println(maxAbsGz, 2);
+    lastStatusMs = now;
+  }
 }

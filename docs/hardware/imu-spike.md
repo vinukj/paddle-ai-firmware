@@ -28,7 +28,7 @@ Motion response observed during capture (samples ~364-373): accel/gyro changed s
 
 ## Not yet validated (Phase 0 remaining)
 
-- [x] Code added to read/print WHO_AM_I register at boot (`imu.readRegister(..., LSM6DS3_ACC_GYRO_WHO_AM_I_REG)`); boot banner capture missed during automated monitor attach, but IMU init + streaming reads confirmed on hardware. Re-capture on next physical debug session.
+- [x] WHO_AM_I read/printed at boot and in periodic STATUS line: observed `whoami=0x6A` on hardware (matches LSM6DS3-C/TR-C expected value; verify against datasheet for exact variant).
 - [ ] Record configured accel/gyro ODR and full-scale ranges from library defaults/config.
 - [ ] Axis mapping test with physical +X/+Y/+Z racket orientations.
 - [ ] Saturation/clipping test with representative swings; log max abs/raw saturation flags.
