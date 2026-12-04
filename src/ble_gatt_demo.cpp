@@ -82,10 +82,12 @@ void startAdv() {
   Bluefruit.ScanResponse.clearData();
 
   // Primary adv packet must stay <=31 bytes.
-  // Flags(3) + TxPower(3) = 6 bytes. Name/128-bit UUID can overflow.
+  // Flags(3) + TxPower(3) = 6 bytes. Name/128-bit UUID would overflow.
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
-  Bluefruit.ScanResponse.addName(); // "PaddleLive" in scan response
+  // Scan response (also 31 bytes max): name "PaddleLive" (12) + 128-bit service UUID (18) = 30 bytes.
+  Bluefruit.ScanResponse.addName();
+  Bluefruit.ScanResponse.addService(service);
 
   Bluefruit.Advertising.restartOnDisconnect(true);
   Bluefruit.Advertising.setInterval(32, 244);
