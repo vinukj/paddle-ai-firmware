@@ -14,6 +14,8 @@
 #include <LSM6DS3.h>
 #include <Wire.h>
 #include <string.h>
+#include <PDM.h>
+#include <math.h>
 
 extern "C" {
 #include "firmware/ble/ble_service.h"
@@ -40,6 +42,77 @@ static paddle_session_recorder_manager_t g_mgr;
 static bool g_recorder_ok = false;
 static uint32_t g_samples = 0;
 static uint32_t g_lastEventCount = 0;
+
+// --- PDM mic (impact confirmation). No raw audio stored/streamed. ---
+static constexpr int kPdmChannels = 1;
+static constexpr int kPdmSampleRateHz = 16000;
+static constexpr size_t kPdmBufferSamples = 256;
+static int16_t g_pdmBuffer[kPdmBufferSamples];
+static volatile size_t g_pdmSamplesRead = 0;
+static volatile uint32_t g_micWindowSumSquares = 0;
+static volatile uint32_t g_micWindowSamples = 0;
+static volatile uint16_t g_micWindowPeak = 0;
+static volatile uint16_t g_micLastRms = 0;
+static volatile uint16_t g_micLastPeak = 0;
+static uint32_t g_micLastWindowMs = 0;
+static bool g_pdmOk = false;
+
+static void onPDMdata() {
+  const int bytesAvailable = PDM.available();
+  if (bytesAvailable <= 0) return;
+  const size_t requested = static_cast<size_t>(bytesAvailable);
+  const size_t toRead = requested > sizeof(g_pdmBuffer) ? sizeof(g_pdmBuffer) : requested;
+  PDM.read(g_pdmBuffer, static_cast<int>(toRead));
+  g_pdmSamplesRead = toRead / sizeof(int16_t);
+}
+
+static void consumePdmWindow() {
+  size_t n = 0;
+  noInterrupts();
+  n = g_pdmSamplesRead;
+  g_pdmSamplesRead = 0;
+  interrupts();
+  if (n == 0) return;
+  uint64_t sumSq = 0;
+  uint16_t peak = 0;
+  for (size_t i = 0; i < n; i++) {
+    int16_t v = g_pdmBuffer[i];
+    uint16_t av = (uint16_t)(v < 0 ? -v : v);
+    if (av > peak) peak = av;
+    sumSq += (uint64_t)((int32_t)v * (int32_t)v);
+  }
+  noInterrupts();
+  g_micWindowSumSquares += (uint32_t)(sumSq / n); // accumulate mean-square per callback
+  g_micWindowSamples += 1; // count callbacks
+  if (peak > g_micWindowPeak) g_micWindowPeak = peak;
+  interrupts();
+
+  const uint32_t now = millis();
+  if (now - g_micLastWindowMs >= 100) { // 10Hz mic feature window
+    uint32_t meanSq = 0;
+    uint16_t peakOut = 0;
+    uint32_t windows = 0;
+    noInterrupts();
+    windows = g_micWindowSamples;
+    meanSq = windows ? (g_micWindowSumSquares / windows) : 0;
+    peakOut = g_micWindowPeak;
+    g_micWindowSumSquares = 0;
+    g_micWindowSamples = 0;
+    g_micWindowPeak = 0;
+    interrupts();
+    g_micLastRms = (uint16_t)min(65535.0, sqrt((double)meanSq));
+    g_micLastPeak = peakOut;
+    g_micLastWindowMs = now;
+  }
+}
+
+static inline uint8_t micRmsU8() {
+  // Scale 0..4096 RMS to 0..255 (DRAFT)
+  uint32_t v = g_micLastRms;
+  if (v > 4096) v = 4096;
+  return (uint8_t)((v * 255) / 4096);
+}
+
 
 
 void connect_callback(uint16_t conn_handle) {
@@ -122,6 +195,17 @@ void setup() {
     Serial.println("IMU_BEGIN_FAILED");
   } else {
     Serial.println("IMU_OK");
+  }
+
+  // PDM mic for impact confirmation (no raw audio stored/streamed)
+  PDM.onReceive(onPDMdata);
+  PDM.setGain(20); // DRAFT/TBD
+  if (!PDM.begin(kPdmChannels, kPdmSampleRateHz)) {
+    Serial.println("PDM_BEGIN_FAILED");
+    g_pdmOk = false;
+  } else {
+    g_pdmOk = true;
+    Serial.println("PDM_OK");
   }
 
   // Real on-device recorder (RAM-backed). DRAFT/TBD thresholds.
@@ -208,6 +292,7 @@ void setup() {
 void loop() {
   paddle_ble_poll();
   paddle_ble_gatt_poll();
+  if (g_pdmOk) consumePdmWindow();
 
   static uint32_t last = 0;
   const uint32_t now = millis();
@@ -230,7 +315,7 @@ void loop() {
     }
 
     if (g_connected) {
-      // Type 1: live IMU
+      // Type 1: live IMU + mic RMS (byte19)
       uint8_t p[20] = {0};
       p[0] = 1;
       put_u32_le(p + 1, now);
@@ -241,34 +326,43 @@ void loop() {
       put_i16_le(p + 13, gy);
       put_i16_le(p + 15, gz);
       put_u16_le(p + 17, g_seq++);
-      p[19] = 0;
+      p[19] = micRmsU8();
       chrDataChunk.notify(p, sizeof(p));
 
       // Type 2: real event metrics when new candidate detected
       paddle_session_file_info_t info = {};
       if (g_recorder_ok && paddle_session_file_get_info(&g_sf, &info) && info.event_count != g_lastEventCount) {
         g_lastEventCount = info.event_count;
+        const uint16_t micPeak = g_micLastPeak;
+        const uint8_t micRms = micRmsU8();
+        // DRAFT contact confirmation: IMU candidate + mic transient above threshold.
+        const bool micConfirmed = (micPeak >= 1200 || micRms >= 25); // DRAFT/TBD
         uint8_t e[20] = {0};
         e[0] = 2;
         put_u32_le(e + 1, now);
         put_u16_le(e + 5, (uint16_t)(info.event_count & 0xFFFF));
-        // rough peak metrics from current sample (real detector event count is real; peaks are live sample snapshot)
         uint16_t pax = (uint16_t)(ax < 0 ? -ax : ax);
         uint16_t pay = (uint16_t)(ay < 0 ? -ay : ay);
         uint16_t paz = (uint16_t)(az < 0 ? -az : az);
         uint16_t pgx = (uint16_t)(gx < 0 ? -gx : gx);
-        uint16_t pgy = (uint16_t)(gy < 0 ? -gy : gy);
-        uint16_t pgz = (uint16_t)(gz < 0 ? -gz : gz);
+        // pack: peak accel x/y/z, gyro x, micPeak(u16), micRms+flags
         put_u16_le(e + 7, pax);
         put_u16_le(e + 9, pay);
         put_u16_le(e + 11, paz);
         put_u16_le(e + 13, pgx);
-        put_u16_le(e + 15, pgy);
-        put_u16_le(e + 17, pgz);
-        e[19] = 1; // event flag
+        put_u16_le(e + 15, micPeak);
+        e[17] = micRms;
+        e[18] = (uint8_t)((1 << 0) | (micConfirmed ? (1 << 1) : 0)); // bit0=imu hit, bit1=mic confirmed
+        e[19] = 1;
         chrDataChunk.notify(e, sizeof(e));
         Serial.print("EVENT_DETECTED count=");
-        Serial.println(info.event_count);
+        Serial.print(info.event_count);
+        Serial.print(" micPeak=");
+        Serial.print(micPeak);
+        Serial.print(" micRms=");
+        Serial.print(micRms);
+        Serial.print(" micConfirmed=");
+        Serial.println(micConfirmed ? 1 : 0);
       }
     }
   }

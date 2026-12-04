@@ -51,6 +51,10 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   // Firmware-reported event count (from type 2 packet)
   int _firmwareEventCount = 0;
   DateTime? _lastEventAt;
+  int _micRms = 0;
+  int _micPeak = 0;
+  int _micConfirmedCount = 0;
+  bool _lastMicConfirmed = false;
 
   // Phone-side deterministic detector (real-time, transparent)
   int _phoneHitCandidates = 0;
@@ -209,11 +213,16 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       final gy = _i16le(value, 13);
       final gz = _i16le(value, 15);
       final ms = _u32le(value, 1);
-      _ingestSample(ms: ms, ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz, seq: _u16le(value, 17));
+      final micRms = value.length > 19 ? value[19] : 0;
+      _ingestSample(ms: ms, ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz, seq: _u16le(value, 17), micRms: micRms);
     } else if (type == 2 && value.length >= 19) {
       setState(() {
         _ms = _u32le(value, 1);
         _firmwareEventCount = _u16le(value, 5);
+        _micPeak = _u16le(value, 15);
+        _micRms = value[17];
+        _lastMicConfirmed = (value[18] & 0x02) != 0;
+        if (_lastMicConfirmed) _micConfirmedCount++;
         _lastEventAt = DateTime.now();
         _packets++;
         _lastPacketAt = DateTime.now();
@@ -229,7 +238,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
     }
   }
 
-  void _ingestSample({required int ms, required int ax, required int ay, required int az, required int gx, required int gy, required int gz, required int seq}) {
+  void _ingestSample({required int ms, required int ax, required int ay, required int az, required int gx, required int gy, required int gz, required int seq, int micRms = 0}) {
     final accelMag = math.sqrt(ax * ax + ay * ay + az * az).toDouble();
     final gyroMag = math.sqrt(gx * gx + gy * gy + gz * gz).toDouble();
     final jerk = _lastAccelMag == null ? 0.0 : (accelMag - _lastAccelMag!).abs();
@@ -260,6 +269,8 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
         _recentEventMs.add(ms);
         if (_recentEventMs.length > 200) _recentEventMs.removeAt(0);
         _lastEventAt = DateTime.now();
+        _lastMicConfirmed = micRms >= 25; // DRAFT threshold
+        if (_lastMicConfirmed) _micConfirmedCount++;
 
         final event = CandidateEvent(
           deviceId: _device?.remoteId.str ?? 'unknown-device',
@@ -282,6 +293,8 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
             'rms_gyro_mdps': rmsG.round(),
             'jerk_proxy': jerk.round(),
             'intensity_proxy': DeterministicMetrics.intensityProxyFor(peakAccelMg: accelMag, peakGyroMdps: gyroMag, durationMs: 100),
+            'mic_rms': micRms,
+            'mic_confirmed': micRms >= 25,
             'source': 'phone_live_detector_draft',
           },
         );
@@ -304,6 +317,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       _gyMdps = gy;
       _gzMdps = gz;
       _seq = seq;
+      _micRms = micRms;
       _packets++;
       _lastPacketAt = DateTime.now();
       _rollingPeakAccel = math.max(_rollingPeakAccel, accelMag);
@@ -459,8 +473,9 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
           Wrap(spacing: 12, runSpacing: 12, children: [
             _counter(context, 'Ball-hit candidates', '$hits', Icons.sports_tennis, Colors.teal,
                 subtitle: 'fw $_firmwareEventCount / phone $_phoneHitCandidates'),
+            _counter(context, 'Contact confirmed', '$_micConfirmedCount', Icons.graphic_eq, const Color(0xFF00F5D4),
+                subtitle: _lastMicConfirmed ? 'IMU + MIC confirmed' : 'waiting for mic hit'),
             _counter(context, 'Events / min', eventsPerMin.toStringAsFixed(1), Icons.speed, Colors.orange),
-            _counter(context, 'Peak accel', '${_rollingPeakAccel.toStringAsFixed(0)} mg', Icons.bolt, Colors.deepPurple),
             _counter(context, 'Intensity proxy', intensity.toStringAsFixed(2), Icons.local_fire_department, Colors.redAccent),
           ]),
           const SizedBox(height: 16),
@@ -567,6 +582,8 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
           bar('RMS accel (rolling)', _rollingRmsAccel, 4000, Colors.blue, 'mg'),
           bar('RMS gyro (rolling)', _rollingRmsGyro, 500000, Colors.deepPurple, 'mdps'),
           bar('Jerk proxy', _rollingJerkProxy, 2000, Colors.orange, 'mg'),
+          bar('Mic level (RMS)', _micRms.toDouble(), 255, const Color(0xFF00F5D4), 'u8'),
+          bar('Mic peak', _micPeak.toDouble(), 8000, const Color(0xFF7C5CFF), 'raw'),
         ]),
       ),
     );
