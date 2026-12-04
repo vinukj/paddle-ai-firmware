@@ -78,10 +78,15 @@ void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *dat
 
 void startAdv() {
   Bluefruit.Advertising.stop();
+  Bluefruit.Advertising.clearData();
+  Bluefruit.ScanResponse.clearData();
+
+  // Primary adv packet must stay <=31 bytes.
+  // Flags(3) + TxPower(3) = 6 bytes. Name/128-bit UUID can overflow.
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
-  Bluefruit.Advertising.addService(service);
-  Bluefruit.ScanResponse.addName();
+  Bluefruit.ScanResponse.addName(); // "PaddleLive" in scan response
+
   Bluefruit.Advertising.restartOnDisconnect(true);
   Bluefruit.Advertising.setInterval(32, 244);
   Bluefruit.Advertising.setFastTimeout(30);
@@ -110,6 +115,7 @@ void setup() {
   paddle_ble_gatt_service_init();
   paddle_ble_start_advertising();
 
+  Bluefruit.autoConnLed(true);
   Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.begin();
   Bluefruit.setTxPower(4);
