@@ -68,6 +68,7 @@ class _FakeSessionExportService implements SessionExportService {
         reportIncluded: true,
         artifactMetadataIncluded: report.rawSyncArtifact != null,
         rawArtifactBytesIncluded: false,
+        parsedDraftSessionFileSummaryIncluded: false,
         artifactPresent: report.rawSyncArtifact != null,
         artifactByteLength: report.rawSyncArtifact?.byteLength,
         artifactContentDigest: report.rawSyncArtifact?.contentDigest,

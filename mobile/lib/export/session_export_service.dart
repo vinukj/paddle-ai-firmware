@@ -16,7 +16,9 @@ abstract interface class SessionExportService {
 ///
 /// Files are written under `[baseDirectory]/session_exports/<sessionUuid>/`.
 /// This is intended for tests and local share-prep flows; it performs no cloud
-/// upload and does not copy raw artifact bytes.
+/// upload and does not copy raw artifact bytes. When raw artifact bytes are
+/// available locally, it may include a parsed draft/TBD session-file summary JSON
+/// with clear privacy/no-cloud labels.
 class LocalSessionExportServiceStub implements SessionExportService {
   LocalSessionExportServiceStub({
     required this.baseDirectory,
@@ -38,10 +40,14 @@ class LocalSessionExportServiceStub implements SessionExportService {
 
     final createdAt = _nowUtc().toIso8601String();
     final artifact = report.rawSyncArtifact;
+    final rawBytes = artifact?.rawBytes;
+    final parsedDraftSessionFileSummaryIncluded = rawBytes != null;
     final privacyLabels = <ExportPrivacyLabel>[
       ExportPrivacyLabel.localOnlyNoCloudUpload,
       ExportPrivacyLabel.containsSessionMetadata,
       if (artifact != null) ExportPrivacyLabel.containsRawArtifactMetadata,
+      if (parsedDraftSessionFileSummaryIncluded)
+        ExportPrivacyLabel.containsParsedDraftSessionFileSummary,
       ExportPrivacyLabel.reviewBeforeSharing,
     ];
 
@@ -53,6 +59,8 @@ class LocalSessionExportServiceStub implements SessionExportService {
       reportIncluded: true,
       artifactMetadataIncluded: artifact != null,
       rawArtifactBytesIncluded: false,
+      parsedDraftSessionFileSummaryIncluded:
+          parsedDraftSessionFileSummaryIncluded,
       artifactPresent: artifact != null,
       artifactByteLength: artifact?.byteLength,
       artifactContentDigest: artifact?.contentDigest,
@@ -81,6 +89,20 @@ class LocalSessionExportServiceStub implements SessionExportService {
         value: summaryWithMetadata,
       ),
     );
+    if (rawBytes != null) {
+      final parsedSummary = buildParsedDraftSessionFileSummary(rawBytes);
+      final parsedSummaryWithMetadata = <String, Object?>{
+        ...parsedSummary,
+        'exportMetadata': metadata.toJson(),
+      };
+      files.add(
+        await _writeJsonFile(
+          kind: 'parsed_draft_session_file_summary',
+          file: File('${outDir.path}/parsed_draft_session_file_summary.json'),
+          value: parsedSummaryWithMetadata,
+        ),
+      );
+    }
 
     return SessionExportBundle(
       sessionUuid: sessionUuid,
