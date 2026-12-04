@@ -193,17 +193,60 @@ int paddle_ble_get_session_index_page(const paddle_ble_session_index_query_t *qu
         return -1;
     }
 
-    // TODO(Phase 2): serve from journal-backed session metadata. Validate query
-    // bounds, apply include_synced filter, and return stable paged snapshots.
     if (query->max_entries > PADDLE_BLE_MAX_SESSION_INDEX) {
         g_ble.last_error = PADDLE_BLE_ERR_OUT_OF_RANGE;
         return -1;
     }
 
+    // DRAFT/TBD: paging is backed by the in-RAM g_ble.session_index snapshot.
+    // `total_sessions` reflects the total sessions in that index (existing
+    // semantics). `requested_offset` is treated as an index into the full session
+    // list in current stored order (not a byte offset and not a filtered-list
+    // offset) for DRAFT/TBD simplicity. TODO(protocol): freeze offset/cursor
+    // semantics and stable ordering when backed by journal metadata.
     out->total_sessions = g_ble.session_index.total_sessions;
     out->offset = query->requested_offset;
     out->entry_count = 0;
     out->has_more = false;
+
+    // DRAFT/TBD: include_synced==false skips entries where synced==true.
+    // Synced filtering affects which entries are copied/considered for has_more,
+    // but offset remains an index into the full stored list. TODO(protocol):
+    // define filter semantics, ordering, and paging cursor behavior.
+    const uint16_t total = g_ble.session_index.entry_count;
+    for (uint16_t i = query->requested_offset; i < total; ++i) {
+        const paddle_ble_session_index_entry_t *e = &g_ble.session_index.entries[i];
+        if (!query->include_synced && e->synced) {
+            continue;
+        }
+        if (out->entry_count < query->max_entries) {
+            out->entries[out->entry_count] = *e;
+            out->entry_count++;
+        } else {
+            out->has_more = true;
+            break;
+        }
+    }
+
+    // If we filled the page exactly at scan end without taking the else branch,
+    // check remaining entries for any additional matching entry.
+    if (!out->has_more && out->entry_count == query->max_entries && query->max_entries > 0u) {
+        uint16_t scan_start = query->requested_offset;
+        uint16_t matched = 0u;
+        for (uint16_t i = scan_start; i < total; ++i) {
+            const paddle_ble_session_index_entry_t *e = &g_ble.session_index.entries[i];
+            if (!query->include_synced && e->synced) {
+                continue;
+            }
+            matched++;
+            if (matched > query->max_entries) {
+                out->has_more = true;
+                break;
+            }
+        }
+    }
+
+    g_ble.last_error = PADDLE_BLE_ERR_NONE;
     return 0;
 }
 
@@ -710,7 +753,8 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
         q.requested_offset = g_ble.session_index.oldest_index;
         q.max_entries = PADDLE_BLE_MAX_SESSION_INDEX;
         q.include_synced = true;
-        // DRAFT/TBD: real implementation should page from journal-backed index.
+        // DRAFT/TBD: paging is implemented over the in-RAM snapshot; not yet
+        // journal-backed. TODO(Phase 2/protocol): page from journal metadata.
         if (paddle_ble_get_session_index_page(&q, &page) != 0) {
             return PADDLE_BLE_GATT_STATUS_BUSY;
         }

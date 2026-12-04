@@ -46,9 +46,12 @@ void paddle_ble_get_device_info(paddle_ble_device_info_t *out);
 void paddle_ble_get_session_index(paddle_ble_session_index_t *out);
 void paddle_ble_get_transfer_status(paddle_ble_transfer_status_t *out);
 
-// Session index paging placeholder (non-blocking). Returns 0 on success, -1 on
+// Session index paging (DRAFT/TBD, non-blocking). Returns 0 on success, -1 on
 // invalid args/uninitialized state. Page is zeroed on error.
-// TODO(Phase 2): back by journal metadata; enforce bounds and stable ordering.
+// DRAFT/TBD: serves from in-RAM g_ble.session_index snapshot; requested_offset
+// indexes into the full stored list and include_synced==false skips synced
+// entries. TODO(Phase 2/protocol): back by journal metadata; freeze offset/
+// filter/cursor semantics and stable ordering.
 int paddle_ble_get_session_index_page(const paddle_ble_session_index_query_t *query,
                                       paddle_ble_session_index_page_t *out);
 

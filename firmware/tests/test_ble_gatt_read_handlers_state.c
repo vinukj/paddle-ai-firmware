@@ -244,18 +244,20 @@ static void test_session_index_read_reflects_snapshot_state(void) {
     assert(paddle_ble_session_index_upsert_entry(&e) == 0);
 
     /* DRAFT/TBD: GATT session index read serializes a page from
-     * paddle_ble_get_session_index_page(). Current stub populates header
-     * total_sessions from snapshot but returns entry_count==0/no entries.
-     * This test pins that observable draft behavior while still verifying
-     * the read handler reflects snapshot total_sessions changes. */
+     * paddle_ble_get_session_index_page(). Paging is implemented as a draft
+     * over the in-RAM g_ble.session_index snapshot (bounds-checked, no
+     * journal-backed paging yet). */
     assert_read_ok(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, out, sizeof(out), &out_len);
     {
         paddle_ble_session_index_page_t page;
         assert(paddle_ble_session_index_page_deserialize(&page, out, out_len) == 0);
         assert(page.total_sessions == 1u);
-        /* DRAFT/TBD: current stub does not populate entries in paged read. */
-        assert(page.entry_count == 0u);
+        assert(page.offset == 0u);
+        assert(page.entry_count == 1u);
         assert(page.has_more == false);
+        assert(memcmp(page.entries[0].session_id, e.session_id, PADDLE_BLE_SESSION_ID_LEN) == 0);
+        assert(page.entries[0].event_count == 5u);
+        assert(page.entries[0].state == PADDLE_BLE_SESSION_STATE_COMPLETE);
     }
 
     /* Snapshot accessor should reflect the upserted entry. */
@@ -268,7 +270,7 @@ static void test_session_index_read_reflects_snapshot_state(void) {
         assert(idx.entries[0].state == PADDLE_BLE_SESSION_STATE_COMPLETE);
     }
 
-    /* Upsert another entry; total_sessions should update in GATT read. */
+    /* Upsert another entry; total_sessions and paged entries should update. */
     fill_session_id(e.session_id, 0x20);
     e.event_count = 7;
     e.last_sequence = 12;
@@ -278,7 +280,8 @@ static void test_session_index_read_reflects_snapshot_state(void) {
         paddle_ble_session_index_page_t page;
         assert(paddle_ble_session_index_page_deserialize(&page, out, out_len) == 0);
         assert(page.total_sessions == 2u);
-        assert(page.entry_count == 0u); /* DRAFT/TBD stub paging behavior */
+        assert(page.entry_count == 2u);
+        assert(page.has_more == false);
     }
 }
 
