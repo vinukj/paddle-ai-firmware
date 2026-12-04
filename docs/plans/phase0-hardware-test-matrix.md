@@ -2,7 +2,7 @@
 
 **Status:** DRAFT working matrix — update with measured evidence before promoting candidates to selected.  
 **Scope:** Phase 0 hardware/toolchain spikes only. No production feature claims.  
-**References:** [`firmware-phase0-1-plan.md`](./firmware-phase0-1-plan.md), [`../paddle.md`](../paddle.md) §3/§4/§5/§6/§10.B, [`../hardware/phase0-evidence-log-template.md`](../hardware/phase0-evidence-log-template.md).
+**References:** [`firmware-phase0-1-plan.md`](./firmware-phase0-1-plan.md), [`../paddle.md`](../paddle.md) §3/§4/§5/§6/§10.B, [`../hardware/phase0-evidence-log-template.md`](../hardware/phase0-evidence-log-template.md), [`../hardware/ble-physical-qualification-checklist.md`](../hardware/ble-physical-qualification-checklist.md).
 
 ## Rules
 
@@ -45,6 +45,8 @@
 | QSPI-06 | Wear/retention constraints | Datasheet + observed behavior | Record erase/program limits, alignment rules, write pattern constraints. | Journal strategy compatible with constraints; no tight rewrite loops. | Notes, doc update | TBD |
 
 ## BLE
+
+Detailed Android/iOS physical qualification: [`../hardware/ble-physical-qualification-checklist.md`](../hardware/ble-physical-qualification-checklist.md).
 
 | ID | Test | Setup / config | Procedure & measurement | Pass criteria | Evidence | Status |
 |---|---|---|---|---|---|---|

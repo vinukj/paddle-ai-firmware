@@ -124,4 +124,4 @@ Expected output:
 - `test_ble_sync_e2e: PASS`
 - `test_ble_session_index_from_session_file: PASS`
 
-Future hardware checks (Phase 0/2): BLE advertise/connect on Android+iOS, MTU negotiation, GATT read/notify under IMU+PDM+flash load, disconnect/resume/corruption/duplicate transfer tests.
+Future hardware checks (Phase 0/2): BLE advertise/connect on Android+iOS, MTU negotiation, GATT read/notify under IMU+PDM+flash load, disconnect/resume/corruption/duplicate transfer tests. See [`ble-physical-qualification-checklist.md`](./ble-physical-qualification-checklist.md) for the Android/iOS physical qualification matrix and acceptance gates.

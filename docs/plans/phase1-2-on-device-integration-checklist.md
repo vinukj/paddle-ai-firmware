@@ -82,7 +82,7 @@ Track the minimum integration work and test gates needed to move Phase 1/2 draft
 - [ ] `test_ble_gatt_session_index`, `test_ble_transfer_control`, `test_ble_transfer_chunk_source`, `test_ble_notify_mtu_outbox`, `test_ble_sync_e2e` host cc suites pass.
 - [ ] End-to-end host smoke: attach source -> request/build chunk -> notify/outbox/poll drain -> chunk ACK -> commit ACK -> delete guard.
 - [ ] Negative/bounds cases: out-of-range cursor, oversize length, malformed request, CRC mismatch, disconnected notify/backpressure, delete before commit ACK all fail safely.
-- [ ] Physical Android+iOS qualification: advertise/connect, MTU negotiation, full session sync, resume after disconnect/app death, duplicate chunk, corrupted chunk, schema mismatch, low battery/busy status. **TBD hardware.**
+- [ ] Physical Android+iOS qualification: advertise/connect, MTU negotiation, full session sync, resume after disconnect/app death, duplicate chunk, corrupted chunk, schema mismatch, low battery/busy status. See [`../hardware/ble-physical-qualification-checklist.md`](../hardware/ble-physical-qualification-checklist.md). **TBD hardware.**
 
 **TBD:** selected BLE stack, real MTU/throughput, auth/pairing for destructive commands, background/reconnect behavior, digest coverage over transferred bytes.
 
@@ -111,5 +111,6 @@ Track the minimum integration work and test gates needed to move Phase 1/2 draft
 - [`docs/plans/firmware-phase1-session-recorder-manager.md`](./firmware-phase1-session-recorder-manager.md)
 - [`docs/hardware/on-flash-journal-format.md`](../hardware/on-flash-journal-format.md)
 - [`docs/hardware/ble-gatt-stub.md`](../hardware/ble-gatt-stub.md)
+- [`docs/hardware/ble-physical-qualification-checklist.md`](../hardware/ble-physical-qualification-checklist.md)
 - [`docs/protocol/session-file-v0-golden.md`](../protocol/session-file-v0-golden.md)
 - [`docs/protocol/v0-freeze-checklist.md`](../protocol/v0-freeze-checklist.md)

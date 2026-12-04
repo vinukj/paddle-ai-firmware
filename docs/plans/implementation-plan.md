@@ -31,7 +31,7 @@
 - [ ] Device info, session index, chunked transfer, resume cursor, commit ACK.
 - [ ] Flutter app shell: BLE scan/connect, sync center, local DB, integrity verification.
 - [ ] Idempotent resume, dedupe by `(device_id, session_id, event_sequence)`.
-- [ ] Physical Android+iOS BLE qualification.
+- [ ] Physical Android+iOS BLE qualification. See [`../hardware/ble-physical-qualification-checklist.md`](../hardware/ble-physical-qualification-checklist.md).
 
 ## Phase 3 — Sensor Features & First Report
 - [ ] Quality gates, denominators, confidence/coverage.
