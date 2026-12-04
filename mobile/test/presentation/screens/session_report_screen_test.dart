@@ -360,6 +360,118 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('Local-only export'), findsOneWidget);
+      expect(
+        find.byKey(const Key('session-report-export-parsed-summary-status')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Parsed draft session-file summary: Not included'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('session-report-export-files')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('export_metadata'), findsOneWidget);
+    });
+
+    testWidgets(
+        'shows parsed draft session-file summary included status in export dialog',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(_session('s1'));
+      await repo.saveCandidateEvents(<CandidateEvent>[_event(1)]);
+
+      final bytes = sessionFileV0ExampleBytes();
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's1',
+          pathOrBlobRef: 'debug/s1.bin',
+          byteLength: bytes.length,
+          contentDigest: 'draft-golden-session-file-v0',
+          committedAt: DateTime.utc(2026, 1, 1),
+          rawBytes: bytes,
+        ),
+      );
+
+      final exportService = _FakeSessionExportService()
+        ..bundle = SessionExportBundle(
+          sessionUuid: 's1',
+          outputDirectoryPath: '/tmp/paddle-export/s1',
+          metadata: SessionExportMetadata(
+            formatVersion: 'session-export-v1',
+            sessionUuid: 's1',
+            createdAtIso8601: '2026-01-02T03:04:05.000Z',
+            privacyLabels: const <ExportPrivacyLabel>[
+              ExportPrivacyLabel.localOnlyNoCloudUpload,
+              ExportPrivacyLabel.containsSessionMetadata,
+              ExportPrivacyLabel.containsRawArtifactMetadata,
+              ExportPrivacyLabel.containsParsedDraftSessionFileSummary,
+              ExportPrivacyLabel.reviewBeforeSharing,
+            ],
+            reportIncluded: true,
+            artifactMetadataIncluded: true,
+            rawArtifactBytesIncluded: false,
+            parsedDraftSessionFileSummaryIncluded: true,
+            artifactPresent: true,
+            artifactByteLength: bytes.length,
+            artifactContentDigest: 'draft-golden-session-file-v0',
+          ),
+          files: const <SessionExportFile>[
+            SessionExportFile(
+              kind: 'export_metadata',
+              path: '/tmp/paddle-export/s1/export_metadata.json',
+              byteLength: 10,
+            ),
+            SessionExportFile(
+              kind: 'session_report_summary',
+              path: '/tmp/paddle-export/s1/session_report_summary.json',
+              byteLength: 20,
+            ),
+            SessionExportFile(
+              kind: 'parsed_draft_session_file_summary',
+              path:
+                  '/tmp/paddle-export/s1/parsed_draft_session_file_summary.json',
+              byteLength: 30,
+            ),
+          ],
+        );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionReportScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+            exportService: exportService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('session-report-export-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('session-report-export-dialog')), findsOneWidget);
+      expect(
+        find.text('Parsed draft session-file summary: Included'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('session-report-export-parsed-summary-status')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('parsed_draft_session_file_summary'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Contains parsed draft/TBD session-file summary',
+        ),
+        findsOneWidget,
+      );
     });
   });
 }

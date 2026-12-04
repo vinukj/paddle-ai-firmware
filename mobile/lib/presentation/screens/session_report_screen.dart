@@ -79,6 +79,9 @@ class _SessionReportScreenState extends State<SessionReportScreen> {
       final labels = bundle.metadata.privacyLabels
           .map((l) => '• ${l.description}')
           .join('\n');
+      final parsedIncluded =
+          bundle.metadata.parsedDraftSessionFileSummaryIncluded;
+      final fileKinds = bundle.files.map((f) => f.kind).join(', ');
       setState(() => _exporting = false);
       await showDialog<void>(
         context: context,
@@ -98,6 +101,18 @@ class _SessionReportScreenState extends State<SessionReportScreen> {
                 Text(
                   'Output: ${bundle.outputDirectoryPath}',
                   key: const Key('session-report-export-output-path'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Parsed draft session-file summary: ${parsedIncluded ? 'Included' : 'Not included'}',
+                  key: const Key(
+                    'session-report-export-parsed-summary-status',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Files: $fileKinds',
+                  key: const Key('session-report-export-files'),
                 ),
                 const SizedBox(height: 8),
                 const Text('Privacy labels:'),
