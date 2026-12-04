@@ -1,62 +1,121 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import '../../domain/entities/raw_sync_artifact.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
 
-/// Drift/SQLite-ready local persistence stub for raw sync artifacts.
+/// Simple file-backed [SyncArtifactRepository] stub using dart:io.
 ///
-/// No Drift/SQLite packages are added yet. Raw bytes should be stored in
-/// app-managed file storage; this repository persists immutable references/digests.
-/// See `mobile/docs/drift_sqlite_persistence.md`.
-///
-/// Planned invariants:
-/// - Durable commit before device ACK (artifact row + session/event rows).
-/// - Immutable verified bytes: write temp file, flush/finalize, then atomically
-///   promote; never mutate in place.
-/// - `chunkBitmap`/resume fields are design stubs until full chunk tracking lands.
+/// Stores one `<sessionUuid>.json` metadata file and one `<sessionUuid>.bin`
+/// raw-bytes file per artifact in [baseDir]. Intended as a testable local stub
+/// behind [SyncArtifactRepository] (no new packages).
 class LocalSyncArtifactRepository implements SyncArtifactRepository {
-  /// Design-stub schema sketch for raw artifact references.
-  static const String rawSyncArtifactsTableSchemaSketch = '''
-CREATE TABLE raw_sync_artifacts (
-  session_uuid TEXT NOT NULL PRIMARY KEY,
-  path_or_blob_ref TEXT NOT NULL,
-  byte_length INTEGER NOT NULL,
-  content_digest TEXT NOT NULL,
-  chunk_bitmap TEXT,
-  verified_at_ms INTEGER,
-  committed_at_ms INTEGER,
-  created_at_ms INTEGER NOT NULL,
-  updated_at_ms INTEGER NOT NULL
-);
-''';
+  // ignore: prefer_initializing_formals
+  LocalSyncArtifactRepository({required Directory baseDir}) : _baseDir = baseDir;
+
+  final Directory _baseDir;
+
+  File _metaFile(String sessionUuid) =>
+      File('${_baseDir.path}/$sessionUuid.json');
+  File _binFile(String sessionUuid) => File('${_baseDir.path}/$sessionUuid.bin');
 
   @override
-  Future<void> deleteArtifact(String sessionUuid) async {
-    // TODO(M1): delete row + optional orphaned file cleanup in transaction/safe steps.
-    throw UnimplementedError(
-      'Local DB not implemented; select Drift/SQLite stack after spike.',
+  Future<void> saveArtifact(RawSyncArtifact artifact) async {
+    if (!_baseDir.existsSync()) {
+      _baseDir.createSync(recursive: true);
+    }
+    final binFile = _binFile(artifact.sessionUuid);
+    final rawBytes = artifact.rawBytes ?? Uint8List(0);
+    await binFile.writeAsBytes(rawBytes, flush: true);
+
+    final meta = <String, Object?>{
+      'sessionUuid': artifact.sessionUuid,
+      'pathOrBlobRef': artifact.pathOrBlobRef.isNotEmpty
+          ? artifact.pathOrBlobRef
+          : binFile.path,
+      'byteLength': artifact.byteLength,
+      'contentDigest': artifact.contentDigest,
+      'chunkBitmap': artifact.chunkBitmap,
+      'verifiedAtMs': artifact.verifiedAt?.millisecondsSinceEpoch,
+      'committedAtMs': artifact.committedAt?.millisecondsSinceEpoch,
+    };
+    final chunks = artifact.verifiedChunkData;
+    if (chunks != null) {
+      final verifiedChunkData = <String, String>{};
+      for (final entry in chunks.entries) {
+        verifiedChunkData[entry.key.toString()] = base64Encode(entry.value);
+      }
+      meta['verifiedChunkData'] = verifiedChunkData;
+    }
+    await _metaFile(artifact.sessionUuid).writeAsString(
+      jsonEncode(meta),
+      flush: true,
     );
   }
 
   @override
   Future<RawSyncArtifact?> getArtifact(String sessionUuid) async {
-    // TODO(M1): Drift query by session_uuid; map timestamps to DateTime.
-    throw UnimplementedError(
-      'Local DB not implemented; select Drift/SQLite stack after spike.',
+    final metaFile = _metaFile(sessionUuid);
+    if (!metaFile.existsSync()) return null;
+    final decoded = jsonDecode(await metaFile.readAsString());
+    if (decoded is! Map<String, dynamic>) {
+      throw StateError('Invalid artifact metadata for $sessionUuid');
+    }
+
+    final binFile = _binFile(sessionUuid);
+    final rawBytes =
+        binFile.existsSync() ? await binFile.readAsBytes() : Uint8List(0);
+
+    final chunkDataRaw = decoded['verifiedChunkData'];
+    Map<int, Uint8List>? verifiedChunkData;
+    if (chunkDataRaw is Map) {
+      verifiedChunkData = <int, Uint8List>{};
+      for (final entry in chunkDataRaw.entries) {
+        final key = int.parse(entry.key.toString());
+        verifiedChunkData[key] = base64Decode(entry.value as String);
+      }
+    }
+
+    DateTime? msToDateTime(Object? value) {
+      if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+      return null;
+    }
+
+    return RawSyncArtifact(
+      sessionUuid: decoded['sessionUuid'] as String,
+      pathOrBlobRef: (decoded['pathOrBlobRef'] as String?) ?? binFile.path,
+      byteLength: (decoded['byteLength'] as num).toInt(),
+      contentDigest: decoded['contentDigest'] as String,
+      chunkBitmap: decoded['chunkBitmap'] as String?,
+      verifiedAt: msToDateTime(decoded['verifiedAtMs']),
+      committedAt: msToDateTime(decoded['committedAtMs']),
+      rawBytes: Uint8List.fromList(rawBytes),
+      verifiedChunkData: verifiedChunkData,
     );
   }
 
   @override
   Future<List<RawSyncArtifact>> listArtifacts() async {
-    // TODO(M1): Drift query ordered by committed_at_ms DESC.
-    throw UnimplementedError(
-      'Local DB not implemented; select Drift/SQLite stack after spike.',
-    );
+    if (!_baseDir.existsSync()) return const <RawSyncArtifact>[];
+    final artifacts = <RawSyncArtifact>[];
+    final entities = _baseDir.listSync().whereType<File>();
+    for (final entity in entities) {
+      if (!entity.path.endsWith('.json')) continue;
+      final name = entity.uri.pathSegments.last;
+      final sessionUuid = name.substring(0, name.length - '.json'.length);
+      final artifact = await getArtifact(sessionUuid);
+      if (artifact != null) artifacts.add(artifact);
+    }
+    artifacts.sort((a, b) => a.sessionUuid.compareTo(b.sessionUuid));
+    return List<RawSyncArtifact>.unmodifiable(artifacts);
   }
 
   @override
-  Future<void> saveArtifact(RawSyncArtifact artifact) async {
-    // TODO(M1): upsert artifact ref after durable file finalization.
-    throw UnimplementedError(
-      'Local DB not implemented; select Drift/SQLite stack after spike.',
-    );
+  Future<void> deleteArtifact(String sessionUuid) async {
+    final metaFile = _metaFile(sessionUuid);
+    final binFile = _binFile(sessionUuid);
+    if (metaFile.existsSync()) await metaFile.delete();
+    if (binFile.existsSync()) await binFile.delete();
   }
 }

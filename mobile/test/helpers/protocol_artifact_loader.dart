@@ -67,6 +67,12 @@ class ProtocolArtifactLoader {
   static Map<String, Object?> loadSessionTrailerV0ExampleJson() =>
       loadJson('session-trailer-v0-example.json');
 
+  static Uint8List loadSessionFileV0ExampleBin() =>
+      loadBytes('session-file-v0-example.bin');
+
+  static Map<String, Object?> loadSessionFileV0ExampleJson() =>
+      loadJson('session-file-v0-example.json');
+
   /// Builds a draft session artifact by concatenating header + N candidate
   /// event records + trailer. This is a test convenience for mock end-to-end
   /// sync; the exact session-file layout is DRAFT/NOT FROZEN.
