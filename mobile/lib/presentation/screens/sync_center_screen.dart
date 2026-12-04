@@ -11,6 +11,7 @@ import '../../domain/repositories/sync_artifact_repository.dart';
 import '../../sync/session_sync_orchestrator.dart';
 import '../../sync/sync_state.dart';
 import '../../sync/sync_transport.dart';
+import 'session_detail_screen.dart';
 import 'session_report_screen.dart';
 
 /// Sync Center skeleton (§7, §6).
@@ -362,6 +363,17 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                     _syncedSessionId == session.sessionUuid &&
                     _orchestrator!.stateMachine.state == SyncState.synced,
                 onSync: () => _runDemoSync(session),
+                onViewDetails: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => SessionDetailScreen(
+                        sessionUuid: session.sessionUuid,
+                        sessionRepository: _repository,
+                        syncArtifactRepository: _artifactRepository,
+                      ),
+                    ),
+                  );
+                },
                 onViewReport: () {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -523,6 +535,7 @@ class _SessionSyncCard extends StatelessWidget {
     required this.canSync,
     required this.canDeleteDeviceCopy,
     required this.onSync,
+    required this.onViewDetails,
     required this.onViewReport,
     required this.onDeleteDeviceCopy,
     this.isFailed = false,
@@ -534,6 +547,7 @@ class _SessionSyncCard extends StatelessWidget {
   final bool canSync;
   final bool canDeleteDeviceCopy;
   final VoidCallback onSync;
+  final VoidCallback onViewDetails;
   final VoidCallback onViewReport;
   final VoidCallback onDeleteDeviceCopy;
   final bool isFailed;
@@ -612,6 +626,11 @@ class _SessionSyncCard extends StatelessWidget {
                   onPressed: canSync ? onSync : null,
                   icon: Icon(isFailed ? Icons.refresh : Icons.sync),
                   label: Text(isFailed ? 'Retry sync' : 'Sync session'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: onViewDetails,
+                  icon: const Icon(Icons.info_outline),
+                  label: const Text('View details'),
                 ),
                 OutlinedButton.icon(
                   onPressed: onViewReport,

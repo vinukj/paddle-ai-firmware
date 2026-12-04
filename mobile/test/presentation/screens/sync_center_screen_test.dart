@@ -164,6 +164,44 @@ void main() {
       expect(find.textContaining('No artifact'), findsOneWidget);
       expect(find.textContaining('Not committed'), findsOneWidget);
     });
+
+    testWidgets('navigates to Session Detail from session card', (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session(uuid: 's-detail', syncState: SessionSyncState.committed),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final detailsButton = find.descendant(
+        of: find.byKey(const ValueKey<String>('session-s-detail')),
+        matching: find.widgetWithText(OutlinedButton, 'View details'),
+      );
+      expect(detailsButton, findsOneWidget);
+
+      await tester.tap(detailsButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Session Detail'), findsOneWidget);
+      expect(find.byKey(const Key('session-detail-metadata-card')), findsOneWidget);
+      expect(find.text('Session UUID: s-detail'), findsOneWidget);
+      await tester.dragUntilVisible(
+        find.byKey(const Key('session-detail-artifact-card')),
+        find.byType(ListView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('session-detail-artifact-card')), findsOneWidget);
+    });
   });
 
   group('SyncCenterScreen sync wiring', () {
