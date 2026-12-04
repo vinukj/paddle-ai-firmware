@@ -95,3 +95,4 @@ Current mobile state is a scaffold with protocol decode, mock sync/orchestrator,
 | BLE qualification | [`docs/hardware/ble-physical-qualification-checklist.md`](./hardware/ble-physical-qualification-checklist.md), [`docs/hardware/ble-gatt-stub.md`](./hardware/ble-gatt-stub.md) |
 | Release/readiness | [`docs/plans/mvp-release-readiness-checklist.md`](./plans/mvp-release-readiness-checklist.md) |
 | Current test matrix summary | [`docs/test-matrix-summary.md`](./test-matrix-summary.md) |
+| MVP demo walkthrough | [`docs/mvp-demo-walkthrough.md`](./mvp-demo-walkthrough.md) |
