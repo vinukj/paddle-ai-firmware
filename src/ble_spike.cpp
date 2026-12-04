@@ -47,6 +47,8 @@ static void startAdv() {
 }
 
 void setup() {
+  pinMode(LED_BUILTIN, OUTPUT);
+  for (int i=0;i<6;i++){ digitalWrite(LED_BUILTIN, HIGH); delay(80); digitalWrite(LED_BUILTIN, LOW); delay(80); }
   Serial.begin(115200);
   const uint32_t start = millis();
   while (!Serial && (millis() - start) < 4000) {
