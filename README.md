@@ -143,6 +143,9 @@ pio run -e seeed_xiao_nrf52840_sense_qspi_spike_adafruit -t upload
 
 # BLE Bluefruit advert/notify spike
 pio run -e seeed_xiao_nrf52840_sense_ble_spike -t upload
+
+# BLE GATT demo (draft paddle service/characteristics, Bluefruit)
+pio run -e seeed_xiao_nrf52840_sense_ble_gatt_demo -t upload
 ```
 
 After a spike, reflash the default `seeed_xiao_nrf52840_sense` env.
