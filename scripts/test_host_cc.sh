@@ -30,7 +30,8 @@ for t in \
   firmware/tests/test_ble_sync_e2e.c \
   firmware/tests/test_session_recorder_ble_e2e.c \
   firmware/tests/test_ble_session_index_from_session_file.c \
-  firmware/tests/test_session_recorder_reboot_recover_ble.c; do
+  firmware/tests/test_session_recorder_reboot_recover_ble.c \
+  firmware/tests/test_ble_multi_session_file_index_selective_transfer.c; do
   base=$(basename "$t" .c)
   out="/tmp/$base"
   srcs=()
@@ -50,6 +51,7 @@ for t in \
     *test_session_recorder_ble_e2e.c) srcs=(firmware/ble/ble_service.c firmware/recorder/session_recorder_manager.c firmware/recorder/recorder.c firmware/detector/ring_buffer.c firmware/detector/candidate_detector.c firmware/detector/feature_window.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_header_v0.c firmware/protocol/session_trailer_v0.c firmware/storage/session_file.c "$t");;
     *test_ble_session_index_from_session_file.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/storage/session_file.c firmware/protocol/session_header_v0.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_trailer_v0.c "$t");;
     *test_session_recorder_reboot_recover_ble.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/recorder/session_recorder_manager.c firmware/recorder/recorder.c firmware/detector/ring_buffer.c firmware/detector/candidate_detector.c firmware/detector/feature_window.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_header_v0.c firmware/protocol/session_trailer_v0.c firmware/storage/session_file.c "$t");;
+    *test_ble_multi_session_file_index_selective_transfer.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/storage/session_file.c firmware/protocol/session_header_v0.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_trailer_v0.c "$t");;
     *) echo "unknown test $t"; fail=$((fail+1)); continue;;
   esac
   echo "== $base =="
