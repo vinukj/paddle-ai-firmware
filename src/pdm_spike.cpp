@@ -16,6 +16,7 @@
  */
 
 #include <Arduino.h>
+#include <Adafruit_TinyUSB.h> // needed for Serial/USB CDC on this core
 #include <PDM.h>
 #include <math.h>
 

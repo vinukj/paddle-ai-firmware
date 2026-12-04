@@ -1,7 +1,7 @@
 # Flash / QSPI Persistence Spike — XIAO nRF52840 Sense
 
 **Date:** (TBD — to be filled during Phase 0 execution)  
-**Status:** DRAFT plan (no hardware validation recorded yet)  
+**Status:** DRAFT plan (read-only JEDEC probe attempted on hardware; no usable QSPI evidence captured yet)  
 **Board target:** Seeed Studio XIAO nRF52840 Sense (exact SKU/revision to be confirmed per `docs/paddle.md` §3)  
 **Scope:** Phase 0 qualification for durable event journaling (per `docs/plans/firmware-phase0-1-plan.md` §Phase 0, “Flash/journal”). Work limited to planning + draft interfaces/skeletons in this repo state.
 
@@ -15,6 +15,13 @@
 - Inform selection of a **flash backend strategy** for `firmware/storage/journal.*` (current RAM-backed draft) without overwriting unsynced committed sessions.
 
 References (source of truth): `docs/paddle.md` §3 (Hardware qualification spike, flash item), §5 (Storage sizing/overflow), §10.B; `docs/plans/firmware-phase0-1-plan.md` Phase 0 “Flash/journal”.
+
+## 1b) Repo spike status (2026-12-04, DRAFT)
+
+- Added `src/qspi_spike.cpp` (READ-ONLY: JEDEC/RDSR/read 16B at addr 0, no erase/write) and PlatformIO env `seeed_xiao_nrf52840_sense_qspi_spike`.
+- Build: SUCCESS (`pio run -e seeed_xiao_nrf52840_sense_qspi_spike`).
+- Hardware attempt: flashed to XIAO nRF52840 Sense (`/dev/cu.usbmodem2101`). No serial output captured; board appeared to hang before/inside `nrfx_qspi_init()` (USB CDC port present but no probe output). Default IMU probe was restored.
+- Likely issue/TBD: `nrfx_qspi` direct init may conflict with core state or requires specific power/clock/pin handling on this Seeed/Adafruit nRF52 setup. Next iteration: print before init, confirm pin mapping (`g_ADigitalPinMap` already used), consider Arduino/Adafruit QSPI flash library path, and/or add SWD debug. Do **not** claim flash identity/capacity until JEDEC output is captured.
 
 ## 2) Validation plan (what to do)
 
