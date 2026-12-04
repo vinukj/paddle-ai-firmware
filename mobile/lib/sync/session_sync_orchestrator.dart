@@ -13,6 +13,7 @@ import '../domain/repositories/session_repository.dart';
 import '../domain/repositories/sync_artifact_repository.dart';
 import '../protocol/candidate_event_record_v0.dart';
 import '../protocol/protocol_constants.dart';
+import '../protocol/session_file_v0.dart';
 import 'sync_chunk.dart';
 import 'sync_resume.dart';
 import 'sync_state.dart';
@@ -400,21 +401,51 @@ class SessionSyncOrchestrator {
 
   /// Decodes draft candidate event records from a reassembled session artifact.
   ///
-  /// Scans 64-byte aligned windows for records that decode with a valid
-  /// placeholder CRC and schema version 0. This is a draft heuristic suitable
-  /// for golden-artifact end-to-end tests; final session parsing should use the
-  /// frozen header/trailer layout.
+  /// DRAFT/TBD: prefers the framed session-file v0 parser when the artifact
+  /// looks like a draft framed session file, then falls back to the legacy
+  /// 64-byte aligned scan heuristic for compatibility with older/mock artifacts.
+  /// Final session parsing should follow the frozen protocol layout.
   static List<CandidateEvent> decodeCandidateEventsFromArtifact(
     Uint8List artifactBytes, {
     required String deviceId,
     required String sessionId,
   }) {
+    // DRAFT/TBD: try framed session-file parsing first (promoted from test helper).
+    try {
+      final parsed = SessionFileV0Draft.parse(
+        artifactBytes,
+        verifyCrc16Placeholder: true,
+      );
+      if (parsed.events.isNotEmpty) {
+        final decoded = <CandidateEvent>[];
+        final seenSeqs = <int>{};
+        for (final record in parsed.events) {
+          if (seenSeqs.contains(record.eventSequence)) continue;
+          seenSeqs.add(record.eventSequence);
+          decoded.add(
+            _candidateEventFromRecord(
+              record,
+              deviceId: deviceId,
+              sessionId: sessionId,
+            ),
+          );
+        }
+        if (decoded.isNotEmpty) return decoded;
+      }
+    } catch (_) {
+      // Fall back to legacy heuristic scan below.
+    }
+
     final recordSize = ProtocolV0Draft.candidateEventRecordBytes;
     final decoded = <CandidateEvent>[];
     final seenSeqs = <int>{};
-    for (var offset = 0; offset + recordSize <= artifactBytes.length; offset += recordSize) {
-      final window = Uint8List.sublistView(artifactBytes, offset, offset + recordSize);
-      if (window[ProtocolV0Draft.schemaVersionOffset] != ProtocolV0Draft.schemaVersion) {
+    for (var offset = 0;
+        offset + recordSize <= artifactBytes.length;
+        offset += recordSize) {
+      final window =
+          Uint8List.sublistView(artifactBytes, offset, offset + recordSize);
+      if (window[ProtocolV0Draft.schemaVersionOffset] !=
+          ProtocolV0Draft.schemaVersion) {
         continue;
       }
       try {
@@ -427,34 +458,10 @@ class SessionSyncOrchestrator {
         }
         seenSeqs.add(record.eventSequence);
         decoded.add(
-          CandidateEvent(
+          _candidateEventFromRecord(
+            record,
             deviceId: deviceId,
-            sessionUuid: sessionId,
-            eventSeq: record.eventSequence,
-            startMs: record.eventStartMs,
-            durationMs: record.totalDurationMs,
-            schemaVersion: record.schemaVersion,
-            qualityFlags: record.qualityFlags,
-            crcOk: record.crc16PlaceholderValid,
-            rawBytes: Uint8List.fromList(window),
-            decodedFeatures: <String, Object?>{
-              'eventFlags': record.eventFlags,
-              'preparationDurationMs': record.preparationDurationMs,
-              'forwardDurationMs': record.forwardDurationMs,
-              'followThroughDurationMs': record.followThroughDurationMs,
-              'peakGyroXyzRaw': record.peakGyroXyzRaw,
-              'peakAccelXyzRaw': record.peakAccelXyzRaw,
-              'gyroRmsXyzRaw': record.gyroRmsXyzRaw,
-              'accelRmsXyzRaw': record.accelRmsXyzRaw,
-              'peakJerkProxyRaw': record.peakJerkProxyRaw,
-              'attitudeDeltaXyzRaw': record.attitudeDeltaXyzRaw,
-              'audioEnvelopePeakRaw': record.audioEnvelopePeakRaw,
-              'audioTransientBandEnergyRaw': record.audioTransientBandEnergyRaw,
-              'audioImuTransientOffsetMs': record.audioImuTransientOffsetMs,
-              'postTransientRingdownRaw': record.postTransientRingdownRaw,
-              'preEventNoiseEnergyRaw': record.preEventNoiseEnergyRaw,
-              'crc16': record.crc16,
-            },
+            sessionId: sessionId,
           ),
         );
       } catch (_) {
@@ -462,5 +469,41 @@ class SessionSyncOrchestrator {
       }
     }
     return decoded;
+  }
+
+  static CandidateEvent _candidateEventFromRecord(
+    CandidateEventRecordV0Draft record, {
+    required String deviceId,
+    required String sessionId,
+  }) {
+    return CandidateEvent(
+      deviceId: deviceId,
+      sessionUuid: sessionId,
+      eventSeq: record.eventSequence,
+      startMs: record.eventStartMs,
+      durationMs: record.totalDurationMs,
+      schemaVersion: record.schemaVersion,
+      qualityFlags: record.qualityFlags,
+      crcOk: record.crc16PlaceholderValid,
+      rawBytes: Uint8List.fromList(record.rawBytes),
+      decodedFeatures: <String, Object?>{
+        'eventFlags': record.eventFlags,
+        'preparationDurationMs': record.preparationDurationMs,
+        'forwardDurationMs': record.forwardDurationMs,
+        'followThroughDurationMs': record.followThroughDurationMs,
+        'peakGyroXyzRaw': record.peakGyroXyzRaw,
+        'peakAccelXyzRaw': record.peakAccelXyzRaw,
+        'gyroRmsXyzRaw': record.gyroRmsXyzRaw,
+        'accelRmsXyzRaw': record.accelRmsXyzRaw,
+        'peakJerkProxyRaw': record.peakJerkProxyRaw,
+        'attitudeDeltaXyzRaw': record.attitudeDeltaXyzRaw,
+        'audioEnvelopePeakRaw': record.audioEnvelopePeakRaw,
+        'audioTransientBandEnergyRaw': record.audioTransientBandEnergyRaw,
+        'audioImuTransientOffsetMs': record.audioImuTransientOffsetMs,
+        'postTransientRingdownRaw': record.postTransientRingdownRaw,
+        'preEventNoiseEnergyRaw': record.preEventNoiseEnergyRaw,
+        'crc16': record.crc16,
+      },
+    );
   }
 }
