@@ -19,9 +19,13 @@ References (source of truth): `docs/paddle.md` §3 (Hardware qualification spike
 ## 1b) Repo spike status (2026-12-04, DRAFT)
 
 - Added `src/qspi_spike.cpp` (READ-ONLY: JEDEC/RDSR/read 16B at addr 0, no erase/write) and PlatformIO env `seeed_xiao_nrf52840_sense_qspi_spike`.
-- Build: SUCCESS (`pio run -e seeed_xiao_nrf52840_sense_qspi_spike`).
-- Hardware attempt: flashed to XIAO nRF52840 Sense (`/dev/cu.usbmodem2101`). No serial output captured; board appeared to hang before/inside `nrfx_qspi_init()` (USB CDC port present but no probe output). Default IMU probe was restored.
-- Likely issue/TBD: `nrfx_qspi` direct init may conflict with core state or requires specific power/clock/pin handling on this Seeed/Adafruit nRF52 setup. Next iteration: print before init, confirm pin mapping (`g_ADigitalPinMap` already used), consider Arduino/Adafruit QSPI flash library path, and/or add SWD debug. Do **not** claim flash identity/capacity until JEDEC output is captured.
+- Added `src/qspi_spike_adafruit.cpp` (READ-ONLY: Adafruit_SPIFlash begin/JEDEC/size/read 16B, no erase/write) and env `seeed_xiao_nrf52840_sense_qspi_spike_adafruit`.
+- Build: SUCCESS for both envs.
+- Hardware attempts (XIAO nRF52840 Sense, `/dev/cu.usbmodem2101`):
+  - `nrfx_qspi` probe: flashed, no serial output captured; USB CDC port present but no probe output. Suspected hang in `nrfx_qspi_init()` (or before visible output).
+  - `Adafruit_SPIFlash` probe: flashed, no serial output captured; same symptom (USB CDC port present, no output). Probe now has staged serial markers (`SETUP:QSPI_SPIKE_READY`, `flash_begin: calling...`) for next debug pass.
+- Default IMU probe restored after each attempt. No flash erase/write performed.
+- Likely issue/TBD: USB CDC serial capture timing, or flash init blocking before prints are observed; also possible board/core/QSPI transport conflict. Next iteration: capture from boot with reset-timed serial, use SWD/RTT, or test with UF2 mass-storage/LED heartbeat + minimal serial. Do **not** claim flash identity/capacity until JEDEC output is captured.
 
 ## 2) Validation plan (what to do)
 
