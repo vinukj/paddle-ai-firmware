@@ -46,3 +46,12 @@ All scaling/normalization TBD; record as raw/normalized placeholders until valid
 - Feature-only path runs without destabilizing IMU sampling.
 - No raw audio persisted by default.
 - Timing offset between audio transient and IMU peak characterized on bench.
+
+## Draft spike firmware (repo)
+
+- Source: `src/pdm_spike.cpp` (DRAFT/TBD, feature-only RMS/peak window output; no raw audio print/storage).
+- PlatformIO env: `seeed_xiao_nrf52840_sense_pdm_spike` (default env remains IMU probe).
+- Build: `export PATH="$HOME/.platformio/penv/bin:$PATH" && pio run -e seeed_xiao_nrf52840_sense_pdm_spike`
+- Flash: `pio run -e seeed_xiao_nrf52840_sense_pdm_spike -t upload`
+- Monitor: `pio device monitor -b 115200`
+- Expected serial fields: `PDM,ms,samples=...,callbacks=...,overruns=...,rms=...,peak=...` (no raw samples).
