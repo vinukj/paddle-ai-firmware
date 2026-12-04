@@ -426,6 +426,63 @@ int paddle_ble_session_index_query_validate(const paddle_ble_session_index_query
     return 0;
 }
 
+int paddle_ble_session_index_upsert_entry(const paddle_ble_session_index_entry_t *entry) {
+    if (!g_ble.initialized) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+    if (!entry) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+    if ((uint32_t)entry->state > (uint32_t)PADDLE_BLE_SESSION_STATE_OVERFLOWED) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+
+    // DRAFT/TBD: upsert by session_id when non-zero; else append if space.
+    bool have_id = false;
+    for (size_t i = 0; i < PADDLE_BLE_SESSION_ID_LEN; ++i) {
+        if (entry->session_id[i] != 0u) {
+            have_id = true;
+            break;
+        }
+    }
+
+    if (have_id) {
+        for (uint16_t i = 0; i < g_ble.session_index.entry_count &&
+                             i < PADDLE_BLE_MAX_SESSION_INDEX; ++i) {
+            if (memcmp(g_ble.session_index.entries[i].session_id, entry->session_id,
+                       PADDLE_BLE_SESSION_ID_LEN) == 0) {
+                g_ble.session_index.entries[i] = *entry;
+                if (g_ble.session_index.total_sessions < g_ble.session_index.entry_count) {
+                    g_ble.session_index.total_sessions = g_ble.session_index.entry_count;
+                }
+                if ((uint16_t)entry->last_sequence > g_ble.session_index.newest_sequence_hint) {
+                    g_ble.session_index.newest_sequence_hint = (uint16_t)entry->last_sequence;
+                }
+                return 0;
+            }
+        }
+    }
+
+    if (g_ble.session_index.entry_count >= PADDLE_BLE_MAX_SESSION_INDEX) {
+        g_ble.last_error = PADDLE_BLE_ERR_OUT_OF_RANGE;
+        return -1;
+    }
+
+    uint16_t slot = g_ble.session_index.entry_count;
+    g_ble.session_index.entries[slot] = *entry;
+    g_ble.session_index.entry_count++;
+    if (g_ble.session_index.total_sessions < g_ble.session_index.entry_count) {
+        g_ble.session_index.total_sessions = g_ble.session_index.entry_count;
+    }
+    if ((uint16_t)entry->last_sequence > g_ble.session_index.newest_sequence_hint) {
+        g_ble.session_index.newest_sequence_hint = (uint16_t)entry->last_sequence;
+    }
+    return 0;
+}
+
 int paddle_ble_session_index_entry_serialize(uint8_t out[PADDLE_BLE_SESSION_INDEX_ENTRY_SERIALIZED_MAX],
                                              const paddle_ble_session_index_entry_t *entry) {
     if (!out || !entry) return -1;

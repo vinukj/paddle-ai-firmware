@@ -222,6 +222,18 @@ int paddle_ble_session_index_page_deserialize(paddle_ble_session_index_page_t *p
 // Helper: validate a page query (bounds only). Returns 0 if valid, -1 otherwise.
 int paddle_ble_session_index_query_validate(const paddle_ble_session_index_query_t *query);
 
+// DRAFT/TBD: forward declaration for session_file (RAM-backed buffer).
+struct paddle_session_file;
+
+// DRAFT/TBD: populate a BLE session index entry from session_file/recorder metadata
+// (RAM-backed). Reads session_file info and, when present, header/trailer frames from
+// the session buffer. Bounds-checked; non-blocking; no allocation; no ownership transfer.
+// CRC/digest/state mappings are DRAFT/TBD and MUST be frozen in protocol/.
+// Returns 0 on success, -1 on invalid args or required metadata unavailable.
+int paddle_ble_session_index_entry_from_session_file(paddle_ble_session_index_entry_t *out,
+                                                     const struct paddle_session_file *sf,
+                                                     bool synced);
+
 // ---------------------------------------------------------------------------
 // Transfer/status skeletons (§6: transfer control, chunked data, status/errors).
 // ---------------------------------------------------------------------------
