@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../data/repositories/in_memory_session_repository.dart';
 import '../../data/repositories/in_memory_sync_artifact_repository.dart';
 import '../../domain/entities/session.dart';
+import '../../protocol/session_file_v0.dart';
 import '../../sync/ble_gatt_client.dart';
 import '../../sync/ble_gatt_transport_adapter.dart';
 import '../../sync/fake_ble_gatt_client.dart';
@@ -43,6 +44,137 @@ Uint8List decodeHexBytes(String hex) {
 
 Uint8List sessionFileV0ExampleBytes() => decodeHexBytes(kSessionFileV0ExampleHex);
 
+String formatDraftSessionUuid(List<int> bytes) {
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20, 32)}';
+}
+
+DebugBleSyncParsedSessionSummary parseDebugBleSyncSessionSummary(
+  Uint8List bytes,
+) {
+  try {
+    final parsed = SessionFileV0Draft.parse(
+      bytes,
+      verifyCrc16Placeholder: false,
+    );
+    final header = parsed.header;
+    final trailer = parsed.trailer;
+    final sessionUuidBytes =
+        header?.deviceSessionUuid ?? trailer?.deviceSessionUuid;
+
+    final checkpointFrames = parsed.frames
+        .where((f) => f.frameType == SessionFileV0DraftFrameType.checkpoint)
+        .toList(growable: false);
+    final checkpoints = <DebugBleSyncCheckpointSummary>[];
+    for (var i = 0; i < parsed.checkpoints.length; i++) {
+      final cp = parsed.checkpoints[i];
+      final seqOrId =
+          i < checkpointFrames.length ? checkpointFrames[i].seqOrId : -1;
+      checkpoints.add(
+        DebugBleSyncCheckpointSummary(
+          seqOrId: seqOrId,
+          checkpointVersion: cp.checkpointVersion,
+          flags: cp.flags,
+          committedEventCount: cp.committedEventCount,
+          nextSequence: cp.nextSequence,
+          committedWritePos: cp.committedWritePos,
+          sessionDigestPartial: cp.sessionDigestPartial,
+        ),
+      );
+    }
+
+    return DebugBleSyncParsedSessionSummary(
+      sessionUuid: sessionUuidBytes == null
+          ? null
+          : formatDraftSessionUuid(sessionUuidBytes),
+      headerEventCount: header?.eventCount,
+      trailerFinalEventCount: trailer?.finalEventCount,
+      parsedEventCount: parsed.events.length,
+      headerSessionStatus: header?.sessionStatus,
+      trailerSessionStatus: trailer?.sessionStatus,
+      headerCrcPlaceholderValid: header?.crc16PlaceholderValid,
+      trailerCrcPlaceholderValid: trailer?.crc16PlaceholderValid,
+      framePayloadCrcPlaceholderValidFlags: parsed.frames
+          .map((f) => f.payloadCrc16PlaceholderValid)
+          .toList(growable: false),
+      checkpointCount: parsed.checkpoints.length,
+      checkpoints:
+          List<DebugBleSyncCheckpointSummary>.unmodifiable(checkpoints),
+      parseError: null,
+    );
+  } catch (e) {
+    return DebugBleSyncParsedSessionSummary(
+      sessionUuid: null,
+      headerEventCount: null,
+      trailerFinalEventCount: null,
+      parsedEventCount: 0,
+      headerSessionStatus: null,
+      trailerSessionStatus: null,
+      headerCrcPlaceholderValid: null,
+      trailerCrcPlaceholderValid: null,
+      framePayloadCrcPlaceholderValidFlags: const <bool>[],
+      checkpointCount: 0,
+      checkpoints: const <DebugBleSyncCheckpointSummary>[],
+      parseError: '$e',
+    );
+  }
+}
+
+class DebugBleSyncParsedSessionSummary {
+  const DebugBleSyncParsedSessionSummary({
+    required this.sessionUuid,
+    required this.headerEventCount,
+    required this.trailerFinalEventCount,
+    required this.parsedEventCount,
+    required this.headerSessionStatus,
+    required this.trailerSessionStatus,
+    required this.headerCrcPlaceholderValid,
+    required this.trailerCrcPlaceholderValid,
+    required this.framePayloadCrcPlaceholderValidFlags,
+    required this.checkpointCount,
+    required this.checkpoints,
+    required this.parseError,
+  });
+
+  final String? sessionUuid;
+  final int? headerEventCount;
+  final int? trailerFinalEventCount;
+  final int parsedEventCount;
+  final int? headerSessionStatus;
+  final int? trailerSessionStatus;
+  final bool? headerCrcPlaceholderValid;
+  final bool? trailerCrcPlaceholderValid;
+  final List<bool> framePayloadCrcPlaceholderValidFlags;
+  final int checkpointCount;
+  final List<DebugBleSyncCheckpointSummary> checkpoints;
+  final String? parseError;
+
+  bool get allFramePayloadCrcPlaceholderValid =>
+      framePayloadCrcPlaceholderValidFlags.every((v) => v);
+}
+
+class DebugBleSyncCheckpointSummary {
+  const DebugBleSyncCheckpointSummary({
+    required this.seqOrId,
+    required this.checkpointVersion,
+    required this.flags,
+    required this.committedEventCount,
+    required this.nextSequence,
+    required this.committedWritePos,
+    required this.sessionDigestPartial,
+  });
+
+  final int seqOrId;
+  final int checkpointVersion;
+  final int flags;
+  final int committedEventCount;
+  final int nextSequence;
+  final int committedWritePos;
+  final int sessionDigestPartial;
+}
+
 class DebugBleSyncDemoResult {
   const DebugBleSyncDemoResult({
     required this.finalState,
@@ -51,6 +183,7 @@ class DebugBleSyncDemoResult {
     required this.artifactCommitted,
     required this.transferControlOps,
     required this.chunkCount,
+    required this.parsedSessionSummary,
   });
 
   final SyncState finalState;
@@ -59,6 +192,7 @@ class DebugBleSyncDemoResult {
   final bool artifactCommitted;
   final List<BleGattTransferOp> transferControlOps;
   final int chunkCount;
+  final DebugBleSyncParsedSessionSummary parsedSessionSummary;
 }
 
 /// DEBUG/DEMO screen: exercises FakeBleGattClient + BleGattTransportAdapter +
@@ -149,6 +283,8 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
           await artifactRepo.getArtifact(widget.sessionUuid);
       final events =
           await sessionRepo.listCandidateEvents(widget.sessionUuid);
+      final artifactForParse = storedArtifact?.rawBytes ?? artifact;
+      final parsedSummary = parseDebugBleSyncSessionSummary(artifactForParse);
 
       if (!mounted) return;
       setState(() {
@@ -161,6 +297,7 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
               .map((c) => c.op)
               .toList(growable: false),
           chunkCount: totalChunks,
+          parsedSessionSummary: parsedSummary,
         );
         _running = false;
         if (committed == null) {
@@ -285,8 +422,160 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
                 ),
               ),
             ),
+            const SizedBox(height: 12),
+            _buildParsedSessionSummaryCard(theme, result.parsedSessionSummary),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _buildParsedSessionSummaryCard(
+    ThemeData theme,
+    DebugBleSyncParsedSessionSummary summary,
+  ) {
+    String yn(bool? value) {
+      if (value == null) return 'n/a';
+      return value ? 'yes' : 'no';
+    }
+
+    String statusText(int? value) {
+      if (value == null) return 'n/a';
+      return '$value';
+    }
+
+    final frameFlagsText = summary.framePayloadCrcPlaceholderValidFlags.isEmpty
+        ? 'n/a'
+        : summary.framePayloadCrcPlaceholderValidFlags
+            .map((v) => v ? 'valid' : 'invalid')
+            .join(', ');
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Draft session-file summary (parsed after sync)',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'DRAFT/TBD/NOT FINAL — parsed via SessionFileV0Draft.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            if (summary.parseError != null)
+              _kv(
+                'Parse error',
+                summary.parseError!,
+                key: const Key('debug-demo-parsed-parse-error'),
+              )
+            else ...[
+              _kv(
+                'Session UUID',
+                summary.sessionUuid ?? 'n/a',
+                key: const Key('debug-demo-parsed-session-uuid'),
+              ),
+              _kv(
+                'Parsed event count',
+                '${summary.parsedEventCount}',
+                key: const Key('debug-demo-parsed-event-count'),
+              ),
+              _kv(
+                'Header event count',
+                summary.headerEventCount?.toString() ?? 'n/a',
+                key: const Key('debug-demo-parsed-header-event-count'),
+              ),
+              _kv(
+                'Trailer final event count',
+                summary.trailerFinalEventCount?.toString() ?? 'n/a',
+                key: const Key('debug-demo-parsed-trailer-event-count'),
+              ),
+              _kv(
+                'Header session status',
+                statusText(summary.headerSessionStatus),
+                key: const Key('debug-demo-parsed-header-status'),
+              ),
+              _kv(
+                'Trailer session status',
+                statusText(summary.trailerSessionStatus),
+                key: const Key('debug-demo-parsed-trailer-status'),
+              ),
+              _kv(
+                'Header CRC placeholder valid',
+                yn(summary.headerCrcPlaceholderValid),
+                key: const Key('debug-demo-parsed-header-crc-valid'),
+              ),
+              _kv(
+                'Trailer CRC placeholder valid',
+                yn(summary.trailerCrcPlaceholderValid),
+                key: const Key('debug-demo-parsed-trailer-crc-valid'),
+              ),
+              _kv(
+                'Frame payload CRC placeholder flags',
+                frameFlagsText,
+                key: const Key('debug-demo-parsed-frame-payload-crc-flags'),
+              ),
+              _kv(
+                'All frame payload CRCs valid',
+                yn(summary.framePayloadCrcPlaceholderValidFlags.isEmpty
+                    ? null
+                    : summary.allFramePayloadCrcPlaceholderValid),
+                key: const Key('debug-demo-parsed-all-frame-payload-crc-valid'),
+              ),
+              const SizedBox(height: 8),
+              Text('Checkpoint summary', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 4),
+              _kv(
+                'Checkpoint count',
+                '${summary.checkpointCount}',
+                key: const Key('debug-demo-parsed-checkpoint-count'),
+              ),
+              for (var i = 0; i < summary.checkpoints.length; i++) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 2),
+                  child: Text(
+                    'Checkpoint ${i + 1} (seq ${summary.checkpoints[i].seqOrId})',
+                    key: Key('debug-demo-parsed-checkpoint-$i-title'),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ),
+                _kv(
+                  '  version',
+                  '${summary.checkpoints[i].checkpointVersion}',
+                  key: Key('debug-demo-parsed-checkpoint-$i-version'),
+                ),
+                _kv(
+                  '  flags',
+                  '${summary.checkpoints[i].flags}',
+                  key: Key('debug-demo-parsed-checkpoint-$i-flags'),
+                ),
+                _kv(
+                  '  committed event count',
+                  '${summary.checkpoints[i].committedEventCount}',
+                  key: Key('debug-demo-parsed-checkpoint-$i-committed-event-count'),
+                ),
+                _kv(
+                  '  next sequence',
+                  '${summary.checkpoints[i].nextSequence}',
+                  key: Key('debug-demo-parsed-checkpoint-$i-next-sequence'),
+                ),
+                _kv(
+                  '  committed write pos',
+                  '${summary.checkpoints[i].committedWritePos}',
+                  key: Key('debug-demo-parsed-checkpoint-$i-committed-write-pos'),
+                ),
+                _kv(
+                  '  session digest partial',
+                  '${summary.checkpoints[i].sessionDigestPartial}',
+                  key: Key('debug-demo-parsed-checkpoint-$i-digest-partial'),
+                ),
+              ],
+            ],
+          ],
+        ),
       ),
     );
   }
