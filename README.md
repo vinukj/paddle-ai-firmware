@@ -146,6 +146,9 @@ pio run -e seeed_xiao_nrf52840_sense_ble_spike -t upload
 
 # BLE GATT demo (draft paddle service/characteristics, Bluefruit)
 pio run -e seeed_xiao_nrf52840_sense_ble_gatt_demo -t upload
+
+# Recorder demo (IMU + RAM session_file, no flash/BLE)
+pio run -e seeed_xiao_nrf52840_sense_recorder_demo -t upload
 ```
 
 After a spike, reflash the default `seeed_xiao_nrf52840_sense` env.
