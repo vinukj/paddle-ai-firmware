@@ -38,6 +38,15 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   int? _gzMdps;
   int? _seq;
 
+  int _detectedEvents = 0;
+  int? _lastPeakAx;
+  int? _lastPeakAy;
+  int? _lastPeakAz;
+  int? _lastPeakGx;
+  int? _lastPeakGy;
+  int? _lastPeakGz;
+  DateTime? _lastEventAt;
+
   @override
   void dispose() {
     _notifySub?.cancel();
@@ -161,19 +170,50 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
 
   void _onData(List<int> value) {
-    if (value.length < 18) return;
-    setState(() {
-      _ms = _u32le(value, 0);
-      _axMg = _i16le(value, 4);
-      _ayMg = _i16le(value, 6);
-      _azMg = _i16le(value, 8);
-      _gxMdps = _i16le(value, 10);
-      _gyMdps = _i16le(value, 12);
-      _gzMdps = _i16le(value, 14);
-      _seq = _u16le(value, 16);
-      _packets++;
-      _lastPacketAt = DateTime.now();
-    });
+    if (value.isEmpty) return;
+    final type = value[0];
+    if (type == 1 && value.length >= 19) {
+      setState(() {
+        _ms = _u32le(value, 1);
+        _axMg = _i16le(value, 5);
+        _ayMg = _i16le(value, 7);
+        _azMg = _i16le(value, 9);
+        _gxMdps = _i16le(value, 11);
+        _gyMdps = _i16le(value, 13);
+        _gzMdps = _i16le(value, 15);
+        _seq = _u16le(value, 17);
+        _packets++;
+        _lastPacketAt = DateTime.now();
+      });
+    } else if (type == 2 && value.length >= 19) {
+      setState(() {
+        _ms = _u32le(value, 1);
+        _detectedEvents = _u16le(value, 5);
+        _lastPeakAx = _u16le(value, 7);
+        _lastPeakAy = _u16le(value, 9);
+        _lastPeakAz = _u16le(value, 11);
+        _lastPeakGx = _u16le(value, 13);
+        _lastPeakGy = _u16le(value, 15);
+        _lastPeakGz = _u16le(value, 17);
+        _lastEventAt = DateTime.now();
+        _packets++;
+        _lastPacketAt = DateTime.now();
+      });
+    } else if (value.length >= 18) {
+      // Backward compat: old format without type byte
+      setState(() {
+        _ms = _u32le(value, 0);
+        _axMg = _i16le(value, 4);
+        _ayMg = _i16le(value, 6);
+        _azMg = _i16le(value, 8);
+        _gxMdps = _i16le(value, 10);
+        _gyMdps = _i16le(value, 12);
+        _gzMdps = _i16le(value, 14);
+        _seq = _u16le(value, 16);
+        _packets++;
+        _lastPacketAt = DateTime.now();
+      });
+    }
   }
 
   Future<void> _disconnect() async {
@@ -239,7 +279,26 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          Text('Live IMU data', style: Theme.of(context).textTheme.titleMedium),
+          Text('Paddle metrics (real device)', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          GridView.count(
+            crossAxisCount: 2,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            childAspectRatio: 1.8,
+            children: [
+              _metric('Detected events', '$_detectedEvents'),
+              _metric('Last event', _lastEventAt == null ? '-' : 'just now'),
+              _metric('Peak accel X', '${_lastPeakAx ?? '-'} mg'),
+              _metric('Peak gyro X', '${_lastPeakGx ?? '-'} mdps'),
+              _metric('Peak accel Y', '${_lastPeakAy ?? '-'} mg'),
+              _metric('Peak gyro Y', '${_lastPeakGy ?? '-'} mdps'),
+              _metric('Peak accel Z', '${_lastPeakAz ?? '-'} mg'),
+              _metric('Peak gyro Z', '${_lastPeakGz ?? '-'} mdps'),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Text('Live IMU data (real stream)', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           GridView.count(
             crossAxisCount: 2,
