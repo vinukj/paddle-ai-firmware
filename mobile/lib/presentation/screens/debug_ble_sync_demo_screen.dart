@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/repositories/in_memory_session_repository.dart';
 import '../../data/repositories/in_memory_sync_artifact_repository.dart';
+import '../../data/repositories/local_session_repository.dart';
 import '../../data/repositories/local_sync_artifact_repository.dart';
 import '../../domain/entities/session.dart';
 import '../../protocol/session_file_v0.dart';
@@ -190,6 +191,11 @@ class DebugBleSyncDemoResult {
     this.fileBackedRepoDir,
     this.persistenceVerifiedAcrossInstances = false,
     this.reloadedArtifactByteLength,
+    this.fileBackedSessionRepoUsed = false,
+    this.fileBackedSessionRepoDir,
+    this.sessionPersistenceVerifiedAcrossInstances = false,
+    this.reloadedCommittedSessionUuid,
+    this.reloadedCommittedEventCount,
   });
 
   final SyncState finalState;
@@ -213,6 +219,24 @@ class DebugBleSyncDemoResult {
 
   /// DEBUG/DEMO: byte length read by the second repo instance, if checked.
   final int? reloadedArtifactByteLength;
+
+  /// DEBUG/DEMO: true when LocalSessionRepository (file-backed, temp dir,
+  /// DRAFT/TBD stub - no Drift/SQLite) was used instead of in-memory repo.
+  final bool fileBackedSessionRepoUsed;
+
+  /// DEBUG/DEMO: temp dir used for file-backed session repo, if any.
+  final String? fileBackedSessionRepoDir;
+
+  /// DEBUG/DEMO: true when a fresh LocalSessionRepository instance read back
+  /// the committed session from the same temp dir (persistence proof).
+  final bool sessionPersistenceVerifiedAcrossInstances;
+
+  /// DEBUG/DEMO: session UUID read back by the second session repo instance.
+  final String? reloadedCommittedSessionUuid;
+
+  /// DEBUG/DEMO: candidate event count read back by the second session repo
+  /// instance.
+  final int? reloadedCommittedEventCount;
 }
 
 /// DEBUG/DEMO screen: exercises FakeBleGattClient + BleGattTransportAdapter +
@@ -228,6 +252,8 @@ class DebugBleSyncDemoScreen extends StatefulWidget {
     this.chunkSize = 64,
     this.useFileBackedArtifactRepo = false,
     this.fileBackedArtifactRepoDir,
+    this.useFileBackedSessionRepo = false,
+    this.fileBackedSessionRepoDir,
   });
 
   final Uint8List? artifactBytes;
@@ -243,6 +269,16 @@ class DebugBleSyncDemoScreen extends StatefulWidget {
   /// [useFileBackedArtifactRepo] is true, a system temp dir is created.
   final Directory? fileBackedArtifactRepoDir;
 
+  /// DEBUG/DEMO: when true, uses LocalSessionRepository (file-backed JSON,
+  /// DRAFT/TBD stub - no Drift/SQLite) in a temp dir and proves persistence by
+  /// reading back with a fresh repo instance.
+  final bool useFileBackedSessionRepo;
+
+  /// DEBUG/DEMO: optional temp/base dir for file-backed session repo. When
+  /// omitted and [useFileBackedSessionRepo] is true, a temp dir is created and
+  /// reused across runs in this screen state.
+  final Directory? fileBackedSessionRepoDir;
+
   @override
   State<DebugBleSyncDemoScreen> createState() =>
       _DebugBleSyncDemoScreenState();
@@ -253,11 +289,15 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
   String? _error;
   DebugBleSyncDemoResult? _result;
   late bool _useFileBackedRepo;
+  late bool _useFileBackedSessionRepo;
+  Directory? _sessionRepoDir;
 
   @override
   void initState() {
     super.initState();
     _useFileBackedRepo = widget.useFileBackedArtifactRepo;
+    _useFileBackedSessionRepo = widget.useFileBackedSessionRepo;
+    _sessionRepoDir = widget.fileBackedSessionRepoDir;
   }
 
   Future<void> _runDemo() async {
@@ -278,7 +318,15 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
       );
 
       final transport = BleGattTransportAdapter(gattClient: gatt);
-      final sessionRepo = InMemorySessionRepository();
+      final useFileBackedSessionRepo = _useFileBackedSessionRepo;
+      if (useFileBackedSessionRepo && _sessionRepoDir == null) {
+        _sessionRepoDir = widget.fileBackedSessionRepoDir ??
+            Directory.systemTemp.createTempSync('debug_ble_sync_demo_sessions_');
+      }
+      final sessionRepoDir = useFileBackedSessionRepo ? _sessionRepoDir : null;
+      final sessionRepo = useFileBackedSessionRepo
+          ? LocalSessionRepository(baseDir: sessionRepoDir!)
+          : InMemorySessionRepository();
       final useFileBackedRepo = _useFileBackedRepo;
       if (useFileBackedRepo) {
         fileBackedRepoDir = widget.fileBackedArtifactRepoDir ??
@@ -343,6 +391,26 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
             reloaded.rawBytes!.length == storedArtifact?.rawBytes?.length;
       }
 
+      // DEBUG/DEMO persistence proof (session repo): read back with a fresh
+      // LocalSessionRepository instance from the same temp dir.
+      var sessionPersistenceVerifiedAcrossInstances = false;
+      String? reloadedCommittedSessionUuid;
+      int? reloadedCommittedEventCount;
+      if (useFileBackedSessionRepo && sessionRepoDir != null) {
+        final sessionRepo2 = LocalSessionRepository(baseDir: sessionRepoDir);
+        final reloadedSession =
+            await sessionRepo2.getSession(widget.sessionUuid);
+        final reloadedEvents =
+            await sessionRepo2.listCandidateEvents(widget.sessionUuid);
+        reloadedCommittedSessionUuid = reloadedSession?.sessionUuid;
+        reloadedCommittedEventCount = reloadedEvents.length;
+        sessionPersistenceVerifiedAcrossInstances = reloadedSession != null &&
+            reloadedSession.sessionUuid == committed?.sessionUuid &&
+            reloadedEvents.length == events.length &&
+            reloadedEvents.isNotEmpty &&
+            reloadedEvents.first.eventSeq == events.first.eventSeq;
+      }
+
       final artifactForParse = storedArtifact?.rawBytes ?? artifact;
       final parsedSummary = parseDebugBleSyncSessionSummary(artifactForParse);
 
@@ -363,6 +431,12 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
           persistenceVerifiedAcrossInstances:
               persistenceVerifiedAcrossInstances,
           reloadedArtifactByteLength: reloadedArtifactByteLength,
+          fileBackedSessionRepoUsed: useFileBackedSessionRepo,
+          fileBackedSessionRepoDir: sessionRepoDir?.path,
+          sessionPersistenceVerifiedAcrossInstances:
+              sessionPersistenceVerifiedAcrossInstances,
+          reloadedCommittedSessionUuid: reloadedCommittedSessionUuid,
+          reloadedCommittedEventCount: reloadedCommittedEventCount,
         );
         _running = false;
         if (committed == null) {
@@ -445,6 +519,28 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          Card(
+            child: SwitchListTile(
+              key: const Key('debug-demo-use-file-backed-session-repo'),
+              title: const Text(
+                'Use file-backed SessionRepository (temp dir, DRAFT/TBD)',
+              ),
+              subtitle: const Text(
+                'DEBUG/DEMO DRAFT/TBD: LocalSessionRepository JSON stub (no Drift/SQLite). '
+                'Persists committed session to temp dir and reads it back with a fresh '
+                'repo instance; same temp dir is reused across runs in this screen.',
+              ),
+              value: _useFileBackedSessionRepo,
+              onChanged: _running
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useFileBackedSessionRepo = value;
+                      });
+                    },
+            ),
+          ),
+          const SizedBox(height: 12),
           FilledButton.icon(
             key: const Key('run-debug-ble-sync-demo'),
             onPressed: _running ? null : _runDemo,
@@ -514,6 +610,37 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
                         'File-backed repo dir',
                         result.fileBackedRepoDir ?? 'n/a',
                         key: const Key('debug-demo-file-backed-repo-dir'),
+                      ),
+                    ],
+                    _kv(
+                      'File-backed session repo used (DRAFT/TBD)',
+                      result.fileBackedSessionRepoUsed ? 'yes' : 'no',
+                      key: const Key('debug-demo-file-backed-session-repo-used'),
+                    ),
+                    if (result.fileBackedSessionRepoUsed) ...[
+                      _kv(
+                        'Session persistence verified (2nd repo instance)',
+                        result.sessionPersistenceVerifiedAcrossInstances
+                            ? 'yes'
+                            : 'no',
+                        key: const Key(
+                          'debug-demo-session-persistence-verified',
+                        ),
+                      ),
+                      _kv(
+                        'Reloaded session UUID (2nd instance)',
+                        result.reloadedCommittedSessionUuid ?? 'n/a',
+                        key: const Key('debug-demo-reloaded-session-uuid'),
+                      ),
+                      _kv(
+                        'Reloaded committed events (2nd instance)',
+                        result.reloadedCommittedEventCount?.toString() ?? 'n/a',
+                        key: const Key('debug-demo-reloaded-session-event-count'),
+                      ),
+                      _kv(
+                        'File-backed session repo dir (DRAFT/TBD)',
+                        result.fileBackedSessionRepoDir ?? 'n/a',
+                        key: const Key('debug-demo-file-backed-session-repo-dir'),
                       ),
                     ],
                     const SizedBox(height: 8),

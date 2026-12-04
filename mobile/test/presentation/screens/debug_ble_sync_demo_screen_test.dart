@@ -26,8 +26,10 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.ensureVisible(
+      await tester.scrollUntilVisible(
         find.byKey(const Key('run-debug-ble-sync-demo')),
+        200,
+        scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('run-debug-ble-sync-demo')));
@@ -218,8 +220,10 @@ void main() {
       expect(switchFinder, findsOneWidget);
       expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
 
-      await tester.ensureVisible(
+      await tester.scrollUntilVisible(
         find.byKey(const Key('run-debug-ble-sync-demo')),
+        200,
+        scrollable: find.byType(Scrollable).first,
       );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('run-debug-ble-sync-demo')));
@@ -274,6 +278,172 @@ void main() {
         files.any((f) => f.path.endsWith('.bin')),
         isTrue,
         reason: 'Expected artifact bytes bin in temp dir',
+      );
+    });
+
+    testWidgets(
+        'runs demo with file-backed SessionRepository (DRAFT/TBD, temp dir) and proves persistence across repo instances and runs',
+        (tester) async {
+      final tempDir =
+          Directory.systemTemp.createTempSync('debug_ble_sync_demo_sessions_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DebugBleSyncDemoScreen(
+            useFileBackedSessionRepo: true,
+            fileBackedSessionRepoDir: tempDir,
+          ),
+        ),
+      );
+
+      // Toggle should reflect constructor param.
+      final switchFinder =
+          find.byKey(const Key('debug-demo-use-file-backed-session-repo'));
+      expect(switchFinder, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+      expect(
+        find.text('Use file-backed SessionRepository (temp dir, DRAFT/TBD)'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('DRAFT/TBD: LocalSessionRepository JSON stub (no Drift/SQLite)'),
+        findsOneWidget,
+      );
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('run-debug-ble-sync-demo')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('run-debug-ble-sync-demo')));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('debug-demo-error')), findsNothing);
+      expect(find.text('Final state: synced'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-file-backed-session-repo-used')),
+            )
+            .data,
+        'File-backed session repo used (DRAFT/TBD): yes',
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('debug-demo-session-persistence-verified')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-session-persistence-verified')),
+            )
+            .data,
+        'Session persistence verified (2nd repo instance): yes',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-reloaded-session-uuid')),
+            )
+            .data,
+        'Reloaded session UUID (2nd instance): $kSessionFileV0ExampleSessionUuid',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-reloaded-session-event-count')),
+            )
+            .data,
+        'Reloaded committed events (2nd instance): 1',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-file-backed-session-repo-dir')),
+            )
+            .data,
+        'File-backed session repo dir (DRAFT/TBD): ${tempDir.path}',
+      );
+
+      // Sanity: the file-backed session repo actually wrote JSON files in temp dir.
+      final files = tempDir.listSync(recursive: true).whereType<File>().toList();
+      expect(
+        files.any((f) => f.path.endsWith('.json') && f.path.contains('sessions')),
+        isTrue,
+        reason: 'Expected session JSON in temp dir',
+      );
+      expect(
+        files.any((f) =>
+            f.path.endsWith('.events.json') && f.path.contains('candidate_events')),
+        isTrue,
+        reason: 'Expected candidate events JSON in temp dir',
+      );
+
+      // Pump a NEW screen instance with the SAME temp dir (simulates rebuild/new
+      // route instance) to prove persistence across widget rebuilds / new repo
+      // instances in the same temp dir.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DebugBleSyncDemoScreen(
+            useFileBackedSessionRepo: true,
+            fileBackedSessionRepoDir: tempDir,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scroll back toward top, then down to the run button (list is lazy).
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, 1000));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('run-debug-ble-sync-demo')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('run-debug-ble-sync-demo')));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('debug-demo-error')), findsNothing);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('debug-demo-session-persistence-verified')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-session-persistence-verified')),
+            )
+            .data,
+        'Session persistence verified (2nd repo instance): yes',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-reloaded-session-uuid')),
+            )
+            .data,
+        'Reloaded session UUID (2nd instance): $kSessionFileV0ExampleSessionUuid',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-file-backed-session-repo-dir')),
+            )
+            .data,
+        'File-backed session repo dir (DRAFT/TBD): ${tempDir.path}',
       );
     });
 
