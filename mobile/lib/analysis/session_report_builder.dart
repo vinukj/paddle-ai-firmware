@@ -4,6 +4,7 @@ import '../domain/entities/session.dart';
 import '../domain/entities/session_metric.dart';
 import '../domain/repositories/session_repository.dart';
 import '../domain/repositories/sync_artifact_repository.dart';
+import 'deterministic_metrics.dart';
 import 'session_report.dart';
 
 /// Builds deterministic session report skeletons from repository boundaries.
@@ -71,21 +72,13 @@ class SessionReportBuilder {
         'Raw sync artifact is present but not marked committed; treat artifact metadata as provisional.',
     ];
 
+    final deterministic = DeterministicMetrics.fromEvents(events);
     final metrics = <SessionMetric>[
+      ...deterministic.toSessionMetrics(session.sessionUuid),
+      // keep explicit compatibility metrics
       SessionMetric(
         sessionUuid: session.sessionUuid,
-        metricName: 'Candidate events',
-        value: candidateEventCount,
-        unit: 'count',
-        evidenceClass: EvidenceClass.measured,
-        formulaOrModelVersion: 'session-report-skeleton-v1',
-        sampleCount: candidateEventCount,
-        denominator: candidateEventCount,
-        confidenceOrCoverage: candidateEventCount == 0 ? 0 : 1,
-      ),
-      SessionMetric(
-        sessionUuid: session.sessionUuid,
-        metricName: 'CRC-OK events',
+        metricName: 'CRC-OK events (legacy field)',
         value: crcOkCount,
         unit: 'count',
         evidenceClass: EvidenceClass.measured,
@@ -94,19 +87,6 @@ class SessionReportBuilder {
         denominator: candidateEventCount,
         confidenceOrCoverage:
             candidateEventCount == 0 ? 0 : crcOkCount / candidateEventCount,
-      ),
-      SessionMetric(
-        sessionUuid: session.sessionUuid,
-        metricName: 'Quality-flagged events',
-        value: qualityFlaggedEventCount,
-        unit: 'count',
-        evidenceClass: EvidenceClass.measured,
-        formulaOrModelVersion: 'session-report-skeleton-v1',
-        sampleCount: qualityFlaggedEventCount,
-        denominator: candidateEventCount,
-        confidenceOrCoverage: candidateEventCount == 0
-            ? 0
-            : qualityFlaggedEventCount / candidateEventCount,
       ),
     ];
 
@@ -121,6 +101,7 @@ class SessionReportBuilder {
       isPendingValidation: true,
       pendingValidationLabel: pendingValidationLabel,
       rawSyncArtifact: rawSyncArtifact,
+      deterministicMetrics: deterministic,
     );
   }
 }

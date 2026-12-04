@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'presentation/screens/live_ble_screen.dart';
+import 'presentation/screens/home_shell.dart';
 
 class PaddleApp extends StatelessWidget {
   const PaddleApp({super.key});
@@ -13,7 +13,7 @@ class PaddleApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
         useMaterial3: true,
       ),
-      home: const LiveBleScreen(),
+      home: const HomeShell(),
     );
   }
 }

@@ -10,6 +10,7 @@ import '../../domain/repositories/session_repository.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
 import '../../export/session_export_service.dart';
 import '../../protocol/session_file_v0.dart';
+import '../widgets/metrics_dashboard.dart';
 
 /// Session report skeleton (§7, M3).
 ///
@@ -198,6 +199,11 @@ class _ReportBody extends StatelessWidget {
       padding: const EdgeInsets.all(16),
       children: [
         _PendingValidationBanner(report: report),
+        const SizedBox(height: 12),
+        MetricsDashboard(
+          metrics: report.deterministicMetrics,
+          title: 'Paddle metrics (deterministic)',
+        ),
         const SizedBox(height: 12),
         _SessionSummaryCard(report: report),
         const SizedBox(height: 12),

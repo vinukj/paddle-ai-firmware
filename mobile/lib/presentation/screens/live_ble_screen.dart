@@ -1,8 +1,16 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+
+import '../../analysis/deterministic_metrics.dart';
+import '../../data/repositories/in_memory_session_repository.dart';
+import '../../domain/entities/candidate_event.dart';
+import '../../domain/entities/session.dart';
+import 'session_report_screen.dart';
 
 class LiveBleScreen extends StatefulWidget {
   const LiveBleScreen({super.key});
@@ -29,6 +37,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   int _packets = 0;
   DateTime? _lastPacketAt;
 
+  // Live sample (real)
   int? _ms;
   int? _axMg;
   int? _ayMg;
@@ -38,14 +47,35 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   int? _gzMdps;
   int? _seq;
 
-  int _detectedEvents = 0;
-  int? _lastPeakAx;
-  int? _lastPeakAy;
-  int? _lastPeakAz;
-  int? _lastPeakGx;
-  int? _lastPeakGy;
-  int? _lastPeakGz;
+  // Firmware-reported event count (from type 2 packet)
+  int _firmwareEventCount = 0;
   DateTime? _lastEventAt;
+
+  // Phone-side deterministic detector (real-time, transparent)
+  int _phoneHitCandidates = 0;
+  int _aboveCount = 0;
+  int _cooldown = 0;
+  static const int _accelThresholdMg = 2500; // DRAFT/TBD
+  static const int _gyroThresholdMdps = 250000; // DRAFT/TBD
+  static const int _minSamplesAbove = 2;
+  static const int _cooldownSamples = 25; // ~0.5s at 50Hz
+
+  // Rolling metrics
+  final List<double> _accelMagHistory = <double>[];
+  final List<double> _gyroMagHistory = <double>[];
+  final List<int> _recentEventMs = <int>[];
+  double _rollingPeakAccel = 0;
+  double _rollingPeakGyro = 0;
+  double _rollingRmsAccel = 0;
+  double _rollingRmsGyro = 0;
+  double _rollingJerkProxy = 0;
+  double? _lastAccelMag;
+
+  // Session recording (real local session from live stream)
+  bool _recording = false;
+  DateTime? _recordingStartedAt;
+  final List<CandidateEvent> _recordedEvents = <CandidateEvent>[];
+  int _recordSeq = 0;
 
   @override
   void dispose() {
@@ -67,9 +97,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       if (Platform.isAndroid) {
         await FlutterBluePlus.turnOn();
       }
-    } catch (_) {
-      // ignore; user may enable manually
-    }
+    } catch (_) {}
 
     await _scanSub?.cancel();
     _scanSub = FlutterBluePlus.scanResults.listen((results) async {
@@ -113,7 +141,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
           }
         });
       });
-      await device.connect(license: License.nonprofit, timeout: const Duration(seconds: 12), autoConnect: false);
+      await device.connect(license: License.free, timeout: const Duration(seconds: 12), autoConnect: false);
       final services = await device.discoverServices();
       BluetoothCharacteristic? dataChar;
       for (final s in services) {
@@ -166,53 +194,123 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   }
 
   int _u16le(List<int> b, int o) => b[o] | (b[o + 1] << 8);
-  int _u32le(List<int> b, int o) =>
-      b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
+  int _u32le(List<int> b, int o) => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24);
 
   void _onData(List<int> value) {
     if (value.isEmpty) return;
     final type = value[0];
     if (type == 1 && value.length >= 19) {
-      setState(() {
-        _ms = _u32le(value, 1);
-        _axMg = _i16le(value, 5);
-        _ayMg = _i16le(value, 7);
-        _azMg = _i16le(value, 9);
-        _gxMdps = _i16le(value, 11);
-        _gyMdps = _i16le(value, 13);
-        _gzMdps = _i16le(value, 15);
-        _seq = _u16le(value, 17);
-        _packets++;
-        _lastPacketAt = DateTime.now();
-      });
+      final ax = _i16le(value, 5);
+      final ay = _i16le(value, 7);
+      final az = _i16le(value, 9);
+      final gx = _i16le(value, 11);
+      final gy = _i16le(value, 13);
+      final gz = _i16le(value, 15);
+      final ms = _u32le(value, 1);
+      _ingestSample(ms: ms, ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz, seq: _u16le(value, 17));
     } else if (type == 2 && value.length >= 19) {
       setState(() {
         _ms = _u32le(value, 1);
-        _detectedEvents = _u16le(value, 5);
-        _lastPeakAx = _u16le(value, 7);
-        _lastPeakAy = _u16le(value, 9);
-        _lastPeakAz = _u16le(value, 11);
-        _lastPeakGx = _u16le(value, 13);
-        _lastPeakGy = _u16le(value, 15);
-        _lastPeakGz = _u16le(value, 17);
+        _firmwareEventCount = _u16le(value, 5);
         _lastEventAt = DateTime.now();
         _packets++;
         _lastPacketAt = DateTime.now();
       });
     } else if (value.length >= 18) {
-      // Backward compat: old format without type byte
-      setState(() {
-        _ms = _u32le(value, 0);
-        _axMg = _i16le(value, 4);
-        _ayMg = _i16le(value, 6);
-        _azMg = _i16le(value, 8);
-        _gxMdps = _i16le(value, 10);
-        _gyMdps = _i16le(value, 12);
-        _gzMdps = _i16le(value, 14);
-        _seq = _u16le(value, 16);
-        _packets++;
-        _lastPacketAt = DateTime.now();
-      });
+      // Backward compat
+      _ingestSample(
+        ms: _u32le(value, 0),
+        ax: _i16le(value, 4), ay: _i16le(value, 6), az: _i16le(value, 8),
+        gx: _i16le(value, 10), gy: _i16le(value, 12), gz: _i16le(value, 14),
+        seq: _u16le(value, 16),
+      );
+    }
+  }
+
+  void _ingestSample({required int ms, required int ax, required int ay, required int az, required int gx, required int gy, required int gz, required int seq}) {
+    final accelMag = math.sqrt(ax * ax + ay * ay + az * az).toDouble();
+    final gyroMag = math.sqrt(gx * gx + gy * gy + gz * gz).toDouble();
+    final jerk = _lastAccelMag == null ? 0.0 : (accelMag - _lastAccelMag!).abs();
+    _lastAccelMag = accelMag;
+
+    _accelMagHistory.add(accelMag);
+    _gyroMagHistory.add(gyroMag);
+    if (_accelMagHistory.length > 100) _accelMagHistory.removeAt(0);
+    if (_gyroMagHistory.length > 100) _gyroMagHistory.removeAt(0);
+
+    final rmsA = math.sqrt(_accelMagHistory.map((v) => v * v).reduce((a, b) => a + b) / _accelMagHistory.length);
+    final rmsG = math.sqrt(_gyroMagHistory.map((v) => v * v).reduce((a, b) => a + b) / _gyroMagHistory.length);
+
+    // Phone-side candidate detector (deterministic, same idea as firmware)
+    final above = ax.abs() >= _accelThresholdMg || ay.abs() >= _accelThresholdMg || az.abs() >= _accelThresholdMg ||
+        gx.abs() >= _gyroThresholdMdps || gy.abs() >= _gyroThresholdMdps || gz.abs() >= _gyroThresholdMdps;
+    var detected = false;
+    if (_cooldown > 0) {
+      _cooldown--;
+      _aboveCount = 0;
+    } else if (above) {
+      _aboveCount++;
+      if (_aboveCount >= _minSamplesAbove) {
+        detected = true;
+        _phoneHitCandidates++;
+        _cooldown = _cooldownSamples;
+        _aboveCount = 0;
+        _recentEventMs.add(ms);
+        if (_recentEventMs.length > 200) _recentEventMs.removeAt(0);
+        _lastEventAt = DateTime.now();
+
+        if (_recording) {
+          final event = CandidateEvent(
+            deviceId: _device?.remoteId.str ?? 'unknown-device',
+            sessionUuid: _recordingSessionId,
+            eventSeq: _recordSeq++,
+            startMs: ms,
+            durationMs: 100, // DRAFT placeholder window
+            schemaVersion: 0,
+            qualityFlags: 0,
+            crcOk: true,
+            rawBytes: Uint8List(0),
+            decodedFeatures: {
+              'peak_accel_x_mg': ax.abs(),
+              'peak_accel_y_mg': ay.abs(),
+              'peak_accel_z_mg': az.abs(),
+              'peak_gyro_x_mdps': gx.abs(),
+              'peak_gyro_y_mdps': gy.abs(),
+              'peak_gyro_z_mdps': gz.abs(),
+              'rms_accel_mg': rmsA.round(),
+              'rms_gyro_mdps': rmsG.round(),
+              'jerk_proxy': jerk.round(),
+              'intensity_proxy': DeterministicMetrics.intensityProxyFor(peakAccelMg: accelMag, peakGyroMdps: gyroMag, durationMs: 100),
+              'source': 'phone_live_detector_draft',
+            },
+          );
+          _recordedEvents.add(event);
+        }
+      }
+    } else {
+      _aboveCount = 0;
+    }
+
+    setState(() {
+      _ms = ms;
+      _axMg = ax;
+      _ayMg = ay;
+      _azMg = az;
+      _gxMdps = gx;
+      _gyMdps = gy;
+      _gzMdps = gz;
+      _seq = seq;
+      _packets++;
+      _lastPacketAt = DateTime.now();
+      _rollingPeakAccel = math.max(_rollingPeakAccel, accelMag);
+      _rollingPeakGyro = math.max(_rollingPeakGyro, gyroMag);
+      _rollingRmsAccel = rmsA;
+      _rollingRmsGyro = rmsG;
+      _rollingJerkProxy = jerk;
+    });
+
+    if (detected && !_recording) {
+      // no-op: just count live
     }
   }
 
@@ -231,24 +329,77 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
     }
   }
 
-  Widget _metric(String label, String value) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: Theme.of(context).textTheme.labelMedium),
-            const SizedBox(height: 4),
-            Text(value, style: Theme.of(context).textTheme.headlineSmall),
-          ],
-        ),
-      ),
+  String _recordingSessionId = 'live-session';
+
+  void _startRecording() {
+    setState(() {
+      _recording = true;
+      _recordingStartedAt = DateTime.now();
+      _recordedEvents.clear();
+      _recordSeq = 0;
+      _recordingSessionId = 'live-${DateTime.now().millisecondsSinceEpoch}';
+      _phoneHitCandidates = 0;
+      _firmwareEventCount = 0;
+      _rollingPeakAccel = 0;
+      _rollingPeakGyro = 0;
+      _recentEventMs.clear();
+    });
+  }
+
+  Future<void> _stopAndOpenReport() async {
+    final endedAt = DateTime.now();
+    final start = _recordingStartedAt ?? endedAt;
+    final session = Session(
+      sessionUuid: _recordingSessionId,
+      deviceId: _device?.remoteId.str ?? 'live-device',
+      playerId: 'local-player',
+      setupId: 'live-setup',
+      sport: 'paddle',
+      startMonoMs: 0,
+      endMonoMs: endedAt.difference(start).inMilliseconds,
+      wallClockAnchor: start,
+      firmwareVersion: 'live-ble-demo',
+      protocolVersion: 'live-v0',
+      schemaVersion: 0,
+      eventCount: _recordedEvents.length,
+      expectedBytes: 0,
+      digest: 'live-local',
+      integrityStatus: 'live_unverified',
+      syncState: SessionSyncState.committed,
+      sensorConfig: const {'source': 'live_ble'},
+      qualitySummary: const {'note': 'Recorded from live BLE stream; DRAFT metrics'},
     );
+
+    // Store in in-memory repo for report builder.
+    final repo = InMemorySessionRepository();
+    await repo.saveCommittedSession(session);
+    await repo.saveCandidateEvents(_recordedEvents);
+
+    setState(() {
+      _recording = false;
+    });
+
+    if (!mounted) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => SessionReportScreen(
+        sessionUuid: session.sessionUuid,
+        sessionRepository: repo,
+        title: 'Live Session Report',
+      ),
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
+    final elapsed = _recordingStartedAt == null ? 0 : DateTime.now().difference(_recordingStartedAt!).inSeconds;
+    final hits = math.max(_firmwareEventCount, _phoneHitCandidates);
+    final eventsPerMin = elapsed > 0 ? (hits / (elapsed / 60.0)) : 0.0;
+    final intensity = DeterministicMetrics.intensityProxyFor(
+      peakAccelMg: _rollingPeakAccel,
+      peakGyroMdps: _rollingPeakGyro,
+      durationMs: 100,
+    );
+
     return Scaffold(
       appBar: AppBar(title: const Text('Paddle Live (BLE)')),
       body: ListView(
@@ -262,49 +413,61 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
             Text(_lastError, style: const TextStyle(color: Colors.red)),
           ],
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.icon(
-                onPressed: _scanning || _connecting ? null : _startScan,
-                icon: const Icon(Icons.bluetooth_searching),
-                label: const Text('Scan & Connect'),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.icon(
+              onPressed: _scanning || _connecting ? null : _startScan,
+              icon: const Icon(Icons.bluetooth_searching),
+              label: const Text('Scan & Connect'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _device == null ? null : _disconnect,
+              icon: const Icon(Icons.bluetooth_disabled),
+              label: const Text('Disconnect'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: (_dataChar != null && !_recording) ? _startRecording : null,
+              icon: const Icon(Icons.fiber_manual_record),
+              label: const Text('Start session'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _recording ? _stopAndOpenReport : null,
+              icon: const Icon(Icons.stop_circle),
+              label: const Text('Stop & report'),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          if (_recording)
+            Card(
+              color: Colors.red.withValues(alpha: 0.08),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text('Recording live session… ${elapsed}s • events captured: ${_recordedEvents.length}',
+                    style: const TextStyle(fontWeight: FontWeight.w600)),
               ),
-              OutlinedButton.icon(
-                onPressed: _device == null ? null : _disconnect,
-                icon: const Icon(Icons.bluetooth_disabled),
-                label: const Text('Disconnect'),
-              ),
-            ],
-          ),
+            ),
+          const SizedBox(height: 12),
+          Text('Paddle metrics (real-time, deterministic)', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 4),
+          Text('Ball-hit candidates = IMU impact/motion threshold crossings (DRAFT). Not validated ball-contact truth.',
+              style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Wrap(spacing: 12, runSpacing: 12, children: [
+            _counter(context, 'Ball-hit candidates', '$hits', Icons.sports_tennis, Colors.teal,
+                subtitle: 'fw $_firmwareEventCount / phone $_phoneHitCandidates'),
+            _counter(context, 'Events / min', eventsPerMin.toStringAsFixed(1), Icons.speed, Colors.orange),
+            _counter(context, 'Peak accel', '${_rollingPeakAccel.toStringAsFixed(0)} mg', Icons.bolt, Colors.deepPurple),
+            _counter(context, 'Intensity proxy', intensity.toStringAsFixed(2), Icons.local_fire_department, Colors.redAccent),
+          ]),
           const SizedBox(height: 16),
-          Text('Paddle metrics (real device)', style: Theme.of(context).textTheme.titleMedium),
+          _liveBars(context),
+          const SizedBox(height: 16),
+          Text('Live IMU (real stream)', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           GridView.count(
             crossAxisCount: 2,
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
-            childAspectRatio: 1.8,
-            children: [
-              _metric('Detected events', '$_detectedEvents'),
-              _metric('Last event', _lastEventAt == null ? '-' : 'just now'),
-              _metric('Peak accel X', '${_lastPeakAx ?? '-'} mg'),
-              _metric('Peak gyro X', '${_lastPeakGx ?? '-'} mdps'),
-              _metric('Peak accel Y', '${_lastPeakAy ?? '-'} mg'),
-              _metric('Peak gyro Y', '${_lastPeakGy ?? '-'} mdps'),
-              _metric('Peak accel Z', '${_lastPeakAz ?? '-'} mg'),
-              _metric('Peak gyro Z', '${_lastPeakGz ?? '-'} mdps'),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Text('Live IMU data (real stream)', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            childAspectRatio: 1.8,
+            childAspectRatio: 1.9,
             children: [
               _metric('Accel X (mg)', '${_axMg ?? '-'}'),
               _metric('Gyro X (mdps)', '${_gxMdps ?? '-'}'),
@@ -318,19 +481,96 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Packets: $_packets'),
-                  Text('Seq: ${_seq ?? '-'}'),
-                  Text('Device ms: ${_ms ?? '-'}'),
-                  Text('Last packet: ${_lastPacketAt?.toIso8601String() ?? '-'}'),
-                  Text('Char: ${_dataChar?.uuid.str ?? '-'}'),
-                ],
-              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Packets: $_packets  •  Seq: ${_seq ?? '-'}  •  Device ms: ${_ms ?? '-'}'),
+                Text('Last packet: ${_lastPacketAt?.toIso8601String() ?? '-'}'),
+                Text('Last event: ${_lastEventAt?.toIso8601String() ?? '-'}'),
+                Text('Char: ${_dataChar?.uuid.str ?? '-'}'),
+              ]),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _counter(BuildContext context, String label, String value, IconData icon, Color color, {String? subtitle}) {
+    return SizedBox(
+      width: 160,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 250),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.25)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Icon(icon, color: color),
+          const SizedBox(height: 6),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.96, end: 1),
+            duration: const Duration(milliseconds: 200),
+            builder: (context, s, child) => Transform.scale(scale: s, child: child),
+            child: Text(value, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
+          ),
+          Text(label, style: Theme.of(context).textTheme.bodySmall),
+          if (subtitle != null) Text(subtitle, style: Theme.of(context).textTheme.labelSmall),
+        ]),
+      ),
+    );
+  }
+
+  Widget _liveBars(BuildContext context) {
+    Widget bar(String label, double value, double max, Color color, String unit) {
+      final frac = max <= 0 ? 0.0 : (value / max).clamp(0.0, 1.0);
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text(label, style: Theme.of(context).textTheme.bodySmall)),
+            Text('${value.toStringAsFixed(0)} $unit', style: Theme.of(context).textTheme.bodySmall),
+          ]),
+          const SizedBox(height: 4),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: frac),
+            duration: const Duration(milliseconds: 300),
+            builder: (context, v, _) => ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(value: v, minHeight: 10, color: color, backgroundColor: color.withValues(alpha: 0.12)),
+            ),
+          ),
+        ]),
+      );
+    }
+
+    final accelMag = math.sqrt((_axMg ?? 0) * (_axMg ?? 0) + (_ayMg ?? 0) * (_ayMg ?? 0) + (_azMg ?? 0) * (_azMg ?? 0)).toDouble();
+    final gyroMag = math.sqrt((_gxMdps ?? 0) * (_gxMdps ?? 0) + (_gyMdps ?? 0) * (_gyMdps ?? 0) + (_gzMdps ?? 0) * (_gzMdps ?? 0)).toDouble();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Live signal (real)', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          bar('Accel magnitude', accelMag, 4000, Colors.teal, 'mg'),
+          bar('Gyro magnitude', gyroMag, 500000, Colors.indigo, 'mdps'),
+          bar('RMS accel (rolling)', _rollingRmsAccel, 4000, Colors.blue, 'mg'),
+          bar('RMS gyro (rolling)', _rollingRmsGyro, 500000, Colors.deepPurple, 'mdps'),
+          bar('Jerk proxy', _rollingJerkProxy, 2000, Colors.orange, 'mg'),
+        ]),
+      ),
+    );
+  }
+
+  Widget _metric(String label, String value) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: Theme.of(context).textTheme.labelMedium),
+          const SizedBox(height: 4),
+          Text(value, style: Theme.of(context).textTheme.headlineSmall),
+        ]),
       ),
     );
   }

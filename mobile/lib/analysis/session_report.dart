@@ -1,6 +1,7 @@
 import '../domain/entities/raw_sync_artifact.dart';
 import '../domain/entities/session.dart';
 import '../domain/entities/session_metric.dart';
+import 'deterministic_metrics.dart';
 
 /// Deterministic session report skeleton.
 ///
@@ -20,6 +21,7 @@ class SessionReport {
     required this.isPendingValidation,
     required this.pendingValidationLabel,
     this.rawSyncArtifact,
+    this.deterministicMetrics = DeterministicMetrics.empty,
   });
 
   final Session session;
@@ -36,6 +38,9 @@ class SessionReport {
   ///
   /// This is committed repository/artifact-store data, not an ML output.
   final RawSyncArtifact? rawSyncArtifact;
+
+  /// Deterministic/proxy metrics computed from committed candidate events.
+  final DeterministicMetrics deterministicMetrics;
 
   int get usableEventCount => crcOkCount;
 

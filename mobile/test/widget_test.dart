@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/app.dart';
 
 void main() {
-  testWidgets('App renders live BLE screen', (WidgetTester tester) async {
+  testWidgets('App renders live BLE home', (WidgetTester tester) async {
     await tester.pumpWidget(const PaddleApp());
 
     expect(find.text('Paddle Live (BLE)'), findsOneWidget);
