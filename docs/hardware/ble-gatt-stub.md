@@ -8,7 +8,7 @@
 ## Files
 
 - `firmware/ble/ble_gatt.h` — draft GATT UUID placeholders, GATT service/characteristic descriptor placeholders, device info skeleton, session index entry/query/page structs, transfer/status enums, draft session index serialization/deserialization placeholders, DRAFT/TBD Phase 2 transfer control/data chunk request-response structures + validation helpers, DRAFT/TBD transfer source kind metadata (`RAM`/`session_file`), and DRAFT/TBD helper to populate a session index entry from `session_file`/recorder metadata (RAM-backed).
-- `firmware/ble/ble_service.h` — non-blocking BLE service interface: init/advertise/poll/status, device info/session index/transfer snapshots, DRAFT/TBD session index paging over the in-RAM snapshot, non-blocking GATT service placeholders, draft GATT read/notify/write handler stubs, DRAFT/TBD transfer control/data chunk handlers, DRAFT/TBD non-blocking chunk-source attach/detach/validate APIs for RAM and `session_file` committed-byte buffers, and DRAFT/TBD session index upsert helpers (`upsert_entry`, `upsert_from_session_file`).
+- `firmware/ble/ble_service.h` — non-blocking BLE service interface: init/advertise/poll/status, device info/session index/transfer snapshots, DRAFT/TBD session index paging over the in-RAM snapshot, non-blocking GATT service placeholders, draft GATT read/notify/write handler stubs, DRAFT/TBD transfer control/data chunk handlers, DRAFT/TBD non-blocking chunk-source attach/detach/validate APIs for RAM and `session_file` committed-byte buffers, and DRAFT/TBD session index upsert/find helpers (`upsert_entry`, `upsert_from_session_file`, `find_entry` by `session_id`).
 - `firmware/ble/ble_service.c` — stub implementation with placeholder state, draft GATT service descriptor table, bounds-checked session index serialize/deserialize placeholders, non-blocking GATT read/notify/write handler stubs, DRAFT/TBD MTU-aware chunk sizing, draft notify outbox/backpressure state, bounded non-blocking poll pacing, DRAFT/TBD transfer control/chunk handlers with bounds-checked non-blocking state transitions, DRAFT/TBD RAM/session_file-backed source attachment, resume-cursor bounds validation, draft CRC-16 chunk serving, and DRAFT/TBD bounded session index entry upsert into the RAM-backed BLE service snapshot. No radio/stack dependency.
 - `firmware/ble/ble_session_index.c` — DRAFT/TBD helpers that populate BLE session index entries from `session_file`/recorder metadata (RAM-backed): reads header/info/trailer metadata, maps draft state/digest/sequence fields with bounds checks, and can upsert into the BLE service snapshot via `paddle_ble_session_index_upsert_entry`.
 - `firmware/storage/session_file.h` — DRAFT/TBD session file struct tag named (`struct paddle_session_file`) for forward-declaration compatibility with BLE source attach APIs.
@@ -20,6 +20,7 @@
 - `firmware/tests/test_ble_sync_e2e.c` — host cc end-to-end smoke test for DRAFT/TBD BLE sync stub flow: attach RAM/session_file source, request chunk, build chunk, enqueue notify/outbox, poll drain, chunk ack through commit, commit ack, and delete guard.
 - `firmware/tests/test_ble_session_index_from_session_file.c` — host cc smoke tests for DRAFT/TBD BLE session index population from session_file/recorder metadata (RAM-backed): bounds/invalid args, header/info/trailer mapping, and bounded upsert into BLE service snapshot.
 - `firmware/tests/test_ble_session_index_paging.c` — host cc smoke tests for DRAFT/TBD session index paging over the in-RAM snapshot: bounds/invalid args, offset/entry_count/has_more behavior, and include_synced filtering semantics.
+- `firmware/tests/test_ble_session_index_find.c` — host cc smoke tests for DRAFT/TBD session index lookup by `session_id` in the in-RAM BLE service snapshot (bounds-checked; invalid args/uninitialized/zero-id/not-found/found-copy cases).
 
 ## GATT Capabilities Mapped (draft)
 
@@ -31,6 +32,7 @@ Per `docs/paddle.md` §6 required capabilities:
 | Session index | `paddle_ble_session_index_entry_t`, `paddle_ble_session_index_t`, `paddle_ble_session_index_query_t`, `paddle_ble_session_index_page_t`, `PADDLE_BLE_UUID_CHAR_SESSION_INDEX` | DRAFT/TBD paging implemented over in-RAM snapshot (`paddle_ble_get_session_index_page`): bounds-checked, echoes offset into full stored list, copies matching entries, reports `has_more`; `include_synced==false` skips synced entries (filter/cursor semantics TBD). TODO(Phase 2/protocol): back by journal metadata, freeze paging/filter/cursor semantics, immutable digest, serialization/version/CRC. |
 | Session index serialization/deserialization | `paddle_ble_session_index_entry_serialize/deserialize`, `paddle_ble_session_index_page_serialize/deserialize`, `paddle_ble_session_index_query_validate` | DRAFT/TBD layout, version tags, and checksum placeholder; freeze byte layout/endianness/checksum in protocol/ before sync. |
 | Session index population (RAM-backed) | `paddle_ble_session_index_entry_from_session_file`, `paddle_ble_session_index_upsert_entry`, `paddle_ble_session_index_upsert_from_session_file` | DRAFT/TBD: populate BLE session index entries from `session_file`/recorder metadata (RAM-backed session_file buffer). Reads header/info/trailer metadata; maps session_id/start_ms/event_count/byte_length/sequence/state/digest placeholders with bounds checks. Upsert is bounded by `PADDLE_BLE_MAX_SESSION_INDEX` and replaces by session_id. TODO(protocol/storage): freeze session_id/digest/time/state semantics and back by journal/recorder metadata. |
+| Session index lookup (RAM-backed) | `paddle_ble_session_index_find_entry` | DRAFT/TBD: bounds-checked linear lookup by `session_id` in the in-RAM BLE service snapshot; copies matching entry to caller-provided out. Returns not-found/invalid without blocking. TODO(protocol/storage): back by journal metadata and define lookup/index semantics. |
 | Transfer control | `paddle_ble_transfer_status_t`, `paddle_ble_transfer_control_request_t`, `paddle_ble_transfer_control_response_t`, `paddle_ble_transfer_handle_control`, `PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL` | DRAFT/TBD command/response structures and bounds-checked non-blocking handlers for select/resume/chunk request/chunk ack/phone commit ACK/delete/pause/cancel. TODO(protocol): freeze layout, auth, cursor semantics, retry/backoff, and error mapping. |
 | Chunk source attach (RAM/session_file) | `paddle_ble_transfer_attach_ram_source`, `paddle_ble_transfer_attach_session_file_source`, `paddle_ble_transfer_detach_source`, `paddle_ble_transfer_validate_resume_cursor` | DRAFT/TBD non-blocking source attachment for immutable RAM buffers and `session_file` committed-byte buffers (`buf[0..committed_pos)`). No copy/ownership; pointers must remain valid while attached. TODO(protocol/storage): define authoritative readable range, session digest coverage, and journal-backed source binding. |
 | Data characteristic(s) | `paddle_ble_data_chunk_header_t`, `paddle_ble_data_chunk_t`, `paddle_ble_transfer_build_chunk`, `PADDLE_BLE_UUID_CHAR_DATA_CHUNK` | DRAFT/TBD chunk header/payload/CRC request-response structures and bounds-checked non-blocking chunk builder. MTU-aware effective chunk sizing clamps requested/default chunk payload by negotiated ATT MTU-3 (or permissive stub cap when MTU unknown). Serves from explicit source or attached RAM/session_file source; validates bounds/resume cursor against servable range; computes draft CRC-16/CCITT-FALSE placeholder per chunk payload. TODO(protocol): freeze chunk header, per-chunk CRC coverage, whole-session digest, MTU-derived size, and idempotent resume by `(device_id, session_id, event_sequence)`. |
@@ -119,6 +121,12 @@ cc -std=c11 -Wall -Wextra -Wpedantic -I. \
   firmware/ble/ble_service.c \
   firmware/tests/test_ble_session_index_paging.c \
   -o /tmp/test_ble_session_index_paging && /tmp/test_ble_session_index_paging
+
+# Phase 2 prep: session index find-by-session_id (DRAFT/TBD, RAM-backed snapshot)
+cc -std=c11 -Wall -Wextra -Wpedantic -I. \
+  firmware/ble/ble_service.c \
+  firmware/tests/test_ble_session_index_find.c \
+  -o /tmp/test_ble_session_index_find && /tmp/test_ble_session_index_find
 ```
 
 Expected output:
@@ -131,5 +139,6 @@ Expected output:
 - `test_ble_sync_e2e: PASS`
 - `test_ble_session_index_from_session_file: PASS`
 - `test_ble_session_index_paging: PASS`
+- `test_ble_session_index_find: PASS`
 
 Future hardware checks (Phase 0/2): BLE advertise/connect on Android+iOS, MTU negotiation, GATT read/notify under IMU+PDM+flash load, disconnect/resume/corruption/duplicate transfer tests. See [`ble-physical-qualification-checklist.md`](./ble-physical-qualification-checklist.md) for the Android/iOS physical qualification matrix and acceptance gates.

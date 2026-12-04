@@ -526,6 +526,44 @@ int paddle_ble_session_index_upsert_entry(const paddle_ble_session_index_entry_t
     return 0;
 }
 
+int paddle_ble_session_index_find_entry(const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+                                        paddle_ble_session_index_entry_t *out) {
+    if (!out) {
+        return -1;
+    }
+    memset(out, 0, sizeof(*out));
+
+    if (!g_ble.initialized || !session_id) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+
+    /* DRAFT/TBD: reject all-zero session_id as invalid/ambiguous (upsert treats
+     * all-zero as "no id"). Bounds-checked linear scan over RAM snapshot only. */
+    bool have_id = false;
+    for (size_t i = 0; i < PADDLE_BLE_SESSION_ID_LEN; ++i) {
+        if (session_id[i] != 0u) {
+            have_id = true;
+            break;
+        }
+    }
+    if (!have_id) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return -1;
+    }
+
+    for (uint16_t i = 0; i < g_ble.session_index.entry_count &&
+                         i < PADDLE_BLE_MAX_SESSION_INDEX; ++i) {
+        if (memcmp(g_ble.session_index.entries[i].session_id, session_id,
+                   PADDLE_BLE_SESSION_ID_LEN) == 0) {
+            *out = g_ble.session_index.entries[i];
+            return 0;
+        }
+    }
+
+    return -1;
+}
+
 int paddle_ble_session_index_entry_serialize(uint8_t out[PADDLE_BLE_SESSION_INDEX_ENTRY_SERIALIZED_MAX],
                                              const paddle_ble_session_index_entry_t *entry) {
     if (!out || !entry) return -1;

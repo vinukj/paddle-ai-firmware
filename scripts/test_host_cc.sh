@@ -36,7 +36,8 @@ for t in \
   firmware/tests/test_flash_journal_session_file_integration.c \
   firmware/tests/test_session_recorder_manager_mock_qspi.c \
   firmware/tests/test_session_recorder_multi_reboot_recover_mock_qspi.c \
-  firmware/tests/test_ble_gatt_session_index_from_recorder.c; do
+  firmware/tests/test_ble_gatt_session_index_from_recorder.c \
+  firmware/tests/test_ble_session_index_find.c; do
   base=$(basename "$t" .c)
   out="/tmp/$base"
   srcs=()
@@ -58,6 +59,7 @@ for t in \
     *test_ble_transfer_commit_ack_synced_delete_guard_multi.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/storage/session_file.c firmware/protocol/session_header_v0.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_trailer_v0.c "$t");;
     *test_ble_session_index_paging.c) srcs=(firmware/ble/ble_service.c "$t");;
     *test_ble_gatt_read_handlers_state.c) srcs=(firmware/ble/ble_service.c "$t");;
+    *test_ble_session_index_find.c) srcs=(firmware/ble/ble_service.c "$t");;
     *test_ble_gatt_session_index_from_recorder.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/recorder/session_recorder_manager.c firmware/recorder/recorder.c firmware/detector/ring_buffer.c firmware/detector/candidate_detector.c firmware/detector/feature_window.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_header_v0.c firmware/protocol/session_trailer_v0.c firmware/storage/session_file.c "$t");;
     *test_session_recorder_reboot_recover_ble.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/recorder/session_recorder_manager.c firmware/recorder/recorder.c firmware/detector/ring_buffer.c firmware/detector/candidate_detector.c firmware/detector/feature_window.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_header_v0.c firmware/protocol/session_trailer_v0.c firmware/storage/session_file.c "$t");;
     *test_ble_multi_session_file_index_selective_transfer.c) srcs=(firmware/ble/ble_service.c firmware/ble/ble_session_index.c firmware/storage/session_file.c firmware/protocol/session_header_v0.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_trailer_v0.c "$t");;

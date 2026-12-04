@@ -71,6 +71,13 @@ int paddle_ble_session_index_upsert_entry(const paddle_ble_session_index_entry_t
 int paddle_ble_session_index_upsert_from_session_file(const struct paddle_session_file *sf,
                                                       bool synced);
 
+// DRAFT/TBD: find a BLE session index entry by session_id in the BLE service
+// snapshot (RAM-backed). Bounds-checked; non-blocking; no allocation; no radio/
+// flash/sensor I/O. Copies the matching entry into out on success.
+// Returns 0 if found, -1 on invalid args, uninitialized BLE service, or not found.
+int paddle_ble_session_index_find_entry(const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+                                        paddle_ble_session_index_entry_t *out);
+
 // Non-blocking GATT service placeholders. Real stack registration/callback
 // dispatch must not block IMU acquisition or journal commits.
 // TODO(Phase 0 BLE spike): bind these to selected stack's GATT server.
