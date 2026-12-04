@@ -406,7 +406,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Paddle Live (BLE)')),
+      appBar: AppBar(title: const Text('KINETIX // LIVE')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -451,7 +451,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
               ),
             ),
           const SizedBox(height: 12),
-          Text('Paddle metrics (real-time, deterministic)', style: Theme.of(context).textTheme.titleMedium),
+          Text('PADDLE METRICS // REAL-TIME', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 4),
           Text('Ball-hit candidates = IMU impact/motion threshold crossings (DRAFT). Not validated ball-contact truth.',
               style: Theme.of(context).textTheme.bodySmall),

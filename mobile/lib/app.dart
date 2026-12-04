@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'presentation/screens/home_shell.dart';
+import 'presentation/theme/apex_theme.dart';
 
 class PaddleApp extends StatelessWidget {
   const PaddleApp({super.key});
@@ -9,10 +10,8 @@ class PaddleApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Paddle',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-        useMaterial3: true,
-      ),
+      debugShowCheckedModeBanner: false,
+      theme: ApexTheme.dark(),
       home: const HomeShell(),
     );
   }

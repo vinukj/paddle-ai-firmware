@@ -299,6 +299,19 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
       }
       _syncedSessionId = session.sessionUuid;
 
+      // Auto-cleanup after successful sync: delete device copy, then clear local raw artifact
+      // so the next session starts clean (as requested). Device delete is only after ACK.
+      if (activeOrchestrator.stateMachine.state == SyncState.synced) {
+        try {
+          await activeOrchestrator.deleteDeviceCopyAfterSync(session.sessionUuid);
+        } catch (_) {
+          // best-effort in demo; state remains synced if delete not possible
+        }
+        try {
+          await _artifactRepository.deleteArtifact(session.sessionUuid);
+        } catch (_) {}
+      }
+
       final committed = Session(
         sessionUuid: session.sessionUuid,
         deviceId: session.deviceId,
