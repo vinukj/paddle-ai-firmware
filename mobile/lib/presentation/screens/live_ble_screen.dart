@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../../analysis/deterministic_metrics.dart';
+import '../widgets/metrics_dashboard.dart';
 import '../../data/repositories/in_memory_session_repository.dart';
 import '../../domain/entities/candidate_event.dart';
 import '../../domain/entities/session.dart';
@@ -75,6 +76,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   bool _recording = false;
   DateTime? _recordingStartedAt;
   final List<CandidateEvent> _recordedEvents = <CandidateEvent>[];
+  final List<CandidateEvent> _liveEvents = <CandidateEvent>[]; // rolling live window for metrics
   int _recordSeq = 0;
 
   @override
@@ -259,31 +261,33 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
         if (_recentEventMs.length > 200) _recentEventMs.removeAt(0);
         _lastEventAt = DateTime.now();
 
+        final event = CandidateEvent(
+          deviceId: _device?.remoteId.str ?? 'unknown-device',
+          sessionUuid: _recording ? _recordingSessionId : 'live-window',
+          eventSeq: _recordSeq++,
+          startMs: ms,
+          durationMs: 100, // DRAFT placeholder window
+          schemaVersion: 0,
+          qualityFlags: 0,
+          crcOk: true,
+          rawBytes: Uint8List(0),
+          decodedFeatures: {
+            'peak_accel_x_mg': ax.abs(),
+            'peak_accel_y_mg': ay.abs(),
+            'peak_accel_z_mg': az.abs(),
+            'peak_gyro_x_mdps': gx.abs(),
+            'peak_gyro_y_mdps': gy.abs(),
+            'peak_gyro_z_mdps': gz.abs(),
+            'rms_accel_mg': rmsA.round(),
+            'rms_gyro_mdps': rmsG.round(),
+            'jerk_proxy': jerk.round(),
+            'intensity_proxy': DeterministicMetrics.intensityProxyFor(peakAccelMg: accelMag, peakGyroMdps: gyroMag, durationMs: 100),
+            'source': 'phone_live_detector_draft',
+          },
+        );
+        _liveEvents.add(event);
+        if (_liveEvents.length > 500) _liveEvents.removeAt(0);
         if (_recording) {
-          final event = CandidateEvent(
-            deviceId: _device?.remoteId.str ?? 'unknown-device',
-            sessionUuid: _recordingSessionId,
-            eventSeq: _recordSeq++,
-            startMs: ms,
-            durationMs: 100, // DRAFT placeholder window
-            schemaVersion: 0,
-            qualityFlags: 0,
-            crcOk: true,
-            rawBytes: Uint8List(0),
-            decodedFeatures: {
-              'peak_accel_x_mg': ax.abs(),
-              'peak_accel_y_mg': ay.abs(),
-              'peak_accel_z_mg': az.abs(),
-              'peak_gyro_x_mdps': gx.abs(),
-              'peak_gyro_y_mdps': gy.abs(),
-              'peak_gyro_z_mdps': gz.abs(),
-              'rms_accel_mg': rmsA.round(),
-              'rms_gyro_mdps': rmsG.round(),
-              'jerk_proxy': jerk.round(),
-              'intensity_proxy': DeterministicMetrics.intensityProxyFor(peakAccelMg: accelMag, peakGyroMdps: gyroMag, durationMs: 100),
-              'source': 'phone_live_detector_draft',
-            },
-          );
           _recordedEvents.add(event);
         }
       }
@@ -343,6 +347,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       _rollingPeakAccel = 0;
       _rollingPeakGyro = 0;
       _recentEventMs.clear();
+      _liveEvents.clear();
     });
   }
 
@@ -460,6 +465,11 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
           ]),
           const SizedBox(height: 16),
           _liveBars(context),
+          const SizedBox(height: 16),
+          MetricsDashboard(
+            metrics: DeterministicMetrics.fromEvents(_recording ? _recordedEvents : _liveEvents),
+            title: _recording ? 'Live session metrics (recording)' : 'Live computed metrics (rolling)',
+          ),
           const SizedBox(height: 16),
           Text('Live IMU (real stream)', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
