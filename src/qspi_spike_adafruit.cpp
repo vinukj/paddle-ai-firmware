@@ -76,6 +76,8 @@ static void run_probe() {
 }
 
 void setup() {
+  pinMode(LED_BUILTIN, OUTPUT);
+  digitalWrite(LED_BUILTIN, LOW);
   Serial.begin(115200);
   const uint32_t start = millis();
   while (!Serial && (millis() - start) < 4000) {
@@ -86,7 +88,9 @@ void setup() {
 }
 
 void loop() {
+  digitalWrite(LED_BUILTIN, HIGH);
   run_probe();
   Serial.println("---");
+  digitalWrite(LED_BUILTIN, LOW);
   delay(5000);
 }
