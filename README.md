@@ -140,6 +140,9 @@ pio run -e seeed_xiao_nrf52840_sense_pdm_spike -t upload
 
 # QSPI read-only probe (no erase/write; debug scaffold)
 pio run -e seeed_xiao_nrf52840_sense_qspi_spike_adafruit -t upload
+
+# BLE Bluefruit advert/notify spike
+pio run -e seeed_xiao_nrf52840_sense_ble_spike -t upload
 ```
 
 After a spike, reflash the default `seeed_xiao_nrf52840_sense` env.
