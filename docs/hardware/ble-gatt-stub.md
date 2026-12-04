@@ -7,12 +7,14 @@
 
 ## Files
 
-- `firmware/ble/ble_gatt.h` — draft GATT UUID placeholders, GATT service/characteristic descriptor placeholders, device info skeleton, session index entry/query/page structs, transfer/status enums, draft session index serialization/deserialization placeholders, and DRAFT/TBD Phase 2 transfer control/data chunk request-response structures + validation helpers.
-- `firmware/ble/ble_service.h` — non-blocking BLE service interface: init/advertise/poll/status, device info/session index/transfer snapshots, session index page placeholder, non-blocking GATT service placeholders, draft GATT read/notify/write handler stubs, and DRAFT/TBD transfer control/data chunk handlers.
-- `firmware/ble/ble_service.c` — stub implementation with placeholder state, draft GATT service descriptor table, bounds-checked session index serialize/deserialize placeholders, non-blocking GATT read/notify/write handler stubs, and DRAFT/TBD transfer control/chunk handlers with bounds-checked non-blocking state transitions; no radio/stack dependency.
+- `firmware/ble/ble_gatt.h` — draft GATT UUID placeholders, GATT service/characteristic descriptor placeholders, device info skeleton, session index entry/query/page structs, transfer/status enums, draft session index serialization/deserialization placeholders, DRAFT/TBD Phase 2 transfer control/data chunk request-response structures + validation helpers, and DRAFT/TBD transfer source kind metadata (`RAM`/`session_file`).
+- `firmware/ble/ble_service.h` — non-blocking BLE service interface: init/advertise/poll/status, device info/session index/transfer snapshots, session index page placeholder, non-blocking GATT service placeholders, draft GATT read/notify/write handler stubs, DRAFT/TBD transfer control/data chunk handlers, and DRAFT/TBD non-blocking chunk-source attach/detach/validate APIs for RAM and `session_file` committed-byte buffers.
+- `firmware/ble/ble_service.c` — stub implementation with placeholder state, draft GATT service descriptor table, bounds-checked session index serialize/deserialize placeholders, non-blocking GATT read/notify/write handler stubs, and DRAFT/TBD transfer control/chunk handlers with bounds-checked non-blocking state transitions; includes DRAFT/TBD RAM/session_file-backed source attachment, resume-cursor bounds validation, and draft CRC-16 chunk serving. No radio/stack dependency.
+- `firmware/storage/session_file.h` — DRAFT/TBD session file struct tag named (`struct paddle_session_file`) for forward-declaration compatibility with BLE source attach APIs.
 - `firmware/ble/ble_service_smoke_test.c` — host C smoke test for stub API, GATT descriptor placeholders, and session index paging placeholder.
 - `firmware/tests/test_ble_gatt_session_index.c` — host cc smoke tests for draft session index serialization/deserialization bounds and GATT read/notify/write handler stub behavior.
 - `firmware/tests/test_ble_transfer_control.c` — host cc smoke tests for DRAFT/TBD transfer control/data chunk structures, bounds-checked handlers, and non-blocking resume/chunk/ack/delete state transitions.
+- `firmware/tests/test_ble_transfer_chunk_source.c` — host cc smoke tests for DRAFT/TBD RAM/session_file-backed chunk source attach, bounds/resume-cursor validation, and draft CRC chunk serving.
 
 ## GATT Capabilities Mapped (draft)
 
@@ -24,7 +26,8 @@ Per `docs/paddle.md` §6 required capabilities:
 | Session index | `paddle_ble_session_index_entry_t`, `paddle_ble_session_index_t`, `paddle_ble_session_index_query_t`, `paddle_ble_session_index_page_t`, `PADDLE_BLE_UUID_CHAR_SESSION_INDEX` | Back by journal metadata; paging/range; immutable digest; define serialization/version/CRC. |
 | Session index serialization/deserialization | `paddle_ble_session_index_entry_serialize/deserialize`, `paddle_ble_session_index_page_serialize/deserialize`, `paddle_ble_session_index_query_validate` | DRAFT/TBD layout, version tags, and checksum placeholder; freeze byte layout/endianness/checksum in protocol/ before sync. |
 | Transfer control | `paddle_ble_transfer_status_t`, `paddle_ble_transfer_control_request_t`, `paddle_ble_transfer_control_response_t`, `paddle_ble_transfer_handle_control`, `PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL` | DRAFT/TBD command/response structures and bounds-checked non-blocking handlers for select/resume/chunk request/chunk ack/phone commit ACK/delete/pause/cancel. TODO(protocol): freeze layout, auth, cursor semantics, retry/backoff, and error mapping. |
-| Data characteristic(s) | `paddle_ble_data_chunk_header_t`, `paddle_ble_data_chunk_t`, `paddle_ble_transfer_build_chunk`, `PADDLE_BLE_UUID_CHAR_DATA_CHUNK` | DRAFT/TBD chunk header/payload/CRC request-response structures and bounds-checked non-blocking chunk builder. TODO(protocol): freeze chunk header, per-chunk CRC coverage, whole-session digest, MTU-derived size, and idempotent resume by `(device_id, session_id, event_sequence)`. |
+| Chunk source attach (RAM/session_file) | `paddle_ble_transfer_attach_ram_source`, `paddle_ble_transfer_attach_session_file_source`, `paddle_ble_transfer_detach_source`, `paddle_ble_transfer_validate_resume_cursor` | DRAFT/TBD non-blocking source attachment for immutable RAM buffers and `session_file` committed-byte buffers (`buf[0..committed_pos)`). No copy/ownership; pointers must remain valid while attached. TODO(protocol/storage): define authoritative readable range, session digest coverage, and journal-backed source binding. |
+| Data characteristic(s) | `paddle_ble_data_chunk_header_t`, `paddle_ble_data_chunk_t`, `paddle_ble_transfer_build_chunk`, `PADDLE_BLE_UUID_CHAR_DATA_CHUNK` | DRAFT/TBD chunk header/payload/CRC request-response structures and bounds-checked non-blocking chunk builder. Serves from explicit source or attached RAM/session_file source; validates bounds/resume cursor against servable range; computes draft CRC-16/CCITT-FALSE placeholder per chunk payload. TODO(protocol): freeze chunk header, per-chunk CRC coverage, whole-session digest, MTU-derived size, and idempotent resume by `(device_id, session_id, event_sequence)`. |
 | Status/errors | `paddle_ble_error_t`, `PADDLE_BLE_UUID_CHAR_STATUS_ERROR` | Map to protocol error codes and GATT behavior. |
 | GATT read/notify/write handlers | `paddle_ble_gatt_handle_read`, `paddle_ble_gatt_handle_notify`, `paddle_ble_gatt_handle_write` | DRAFT non-blocking stubs; TRANSFER_CONTROL write decodes draft fixed-layout request when payload matches and dispatches to transfer handler. TODO(Phase 2): bind to selected stack callbacks, enforce CCCD/auth/MTU, and map ATT errors after Phase 0 spike. |
 
@@ -51,7 +54,7 @@ Host smoke compile/check (no PlatformIO config changes required):
 
 ```sh
 # Existing BLE service/GATT descriptor smoke test
-cc -std=c11 -Wall -Wextra -Wpedantic -Ifirmware/ble \
+cc -std=c11 -Wall -Wextra -Wpedantic -I. -Ifirmware/ble \
   firmware/ble/ble_service.c firmware/ble/ble_service_smoke_test.c \
   -o /tmp/paddle_ble_smoke_test && /tmp/paddle_ble_smoke_test
 
@@ -64,6 +67,16 @@ cc -std=c11 -Wall -Wextra -Wpedantic -I. \
 cc -std=c11 -Wall -Wextra -Wpedantic -I. \
   firmware/ble/ble_service.c firmware/tests/test_ble_transfer_control.c \
   -o /tmp/test_ble_transfer_control && /tmp/test_ble_transfer_control
+
+# Phase 2 prep: RAM/session_file-backed chunk source attach + bounds/resume validation
+cc -std=c11 -Wall -Wextra -Wpedantic -I. \
+  firmware/ble/ble_service.c \
+  firmware/storage/session_file.c \
+  firmware/protocol/session_header_v0.c \
+  firmware/protocol/candidate_event_v0.c \
+  firmware/protocol/session_trailer_v0.c \
+  firmware/tests/test_ble_transfer_chunk_source.c \
+  -o /tmp/test_ble_transfer_chunk_source && /tmp/test_ble_transfer_chunk_source
 ```
 
 Expected output:
@@ -71,5 +84,6 @@ Expected output:
 - `ble_service_smoke_test: PASS`
 - `test_ble_gatt_session_index: PASS`
 - `test_ble_transfer_control: PASS`
+- `test_ble_transfer_chunk_source: PASS`
 
 Future hardware checks (Phase 0/2): BLE advertise/connect on Android+iOS, MTU negotiation, GATT read/notify under IMU+PDM+flash load, disconnect/resume/corruption/duplicate transfer tests.

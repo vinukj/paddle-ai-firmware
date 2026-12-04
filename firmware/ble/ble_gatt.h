@@ -215,6 +215,12 @@ typedef enum {
     PADDLE_BLE_ERR_INVALID_REQUEST,
 } paddle_ble_error_t;
 
+typedef enum {
+    PADDLE_BLE_TRANSFER_SOURCE_NONE = 0,
+    PADDLE_BLE_TRANSFER_SOURCE_RAM = 1,          // DRAFT/TBD: immutable RAM buffer
+    PADDLE_BLE_TRANSFER_SOURCE_SESSION_FILE = 2,  // DRAFT/TBD: session_file committed bytes
+} paddle_ble_transfer_source_kind_t;
+
 typedef struct {
     paddle_ble_sync_state_t sync_state;
     paddle_ble_error_t last_error;
@@ -229,6 +235,9 @@ typedef struct {
     bool phone_commit_acked;      // phone verified+committed; required before delete
     bool delete_requested;        // user-authorized delete requested (DRAFT/TBD)
     bool deleted;                 // device-side delete marker (DRAFT/TBD; do not delete unsynced)
+    // DRAFT/TBD: attached chunk-read source buffer metadata (no ownership).
+    paddle_ble_transfer_source_kind_t source_kind;
+    uint32_t source_len;          // readable bytes in attached source; 0 when none
 } paddle_ble_transfer_status_t;
 
 // TODO(Phase 2): define transfer control commands, chunk header format,

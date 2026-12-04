@@ -56,7 +56,7 @@ typedef struct {
     uint32_t session_digest_partial;/* DRAFT/TBD placeholder */
 } paddle_session_checkpoint_v0_t;
 
-typedef struct {
+typedef struct paddle_session_file {
     uint8_t *buf;
     uint32_t cap;
     uint32_t write_pos;

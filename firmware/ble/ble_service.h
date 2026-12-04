@@ -118,9 +118,39 @@ paddle_ble_gatt_status_t paddle_ble_transfer_build_chunk(
     size_t source_len,
     paddle_ble_data_chunk_t *out_chunk);
 
-// DRAFT/TBD test/helper hook: set immutable session byte source metadata for the
-// currently selected session. Does not copy source bytes; pointer must remain valid
-// for subsequent build_chunk calls in tests. Real implementation will read from journal.
+// DRAFT/TBD: forward declaration for session_file-backed source attach.
+// Full definition: firmware/storage/session_file.h
+struct paddle_session_file;
+
+// DRAFT/TBD: attach an immutable RAM buffer as chunk-read source for the given
+// session. Non-blocking; no copy; pointer must remain valid while attached.
+// `source_len` is bounded by protocol/implementation limits (uint32_t).
+paddle_ble_gatt_status_t paddle_ble_transfer_attach_ram_source(
+    const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+    const uint8_t *source,
+    size_t source_len);
+
+// DRAFT/TBD: attach a session_file's committed bytes as chunk-read source.
+// Non-blocking; no copy; session_file must remain valid while attached.
+// Readable range is buf[0..committed_pos) (DRAFT/TBD: committed boundary).
+paddle_ble_gatt_status_t paddle_ble_transfer_attach_session_file_source(
+    const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+    const struct paddle_session_file *session_file);
+
+// DRAFT/TBD: detach any attached chunk-read source. Non-blocking.
+void paddle_ble_transfer_detach_source(void);
+
+// DRAFT/TBD: validate resume cursor/chunk request bounds against the attached
+// source and/or selected transfer state. Non-blocking; no I/O.
+// Returns PADDLE_BLE_GATT_STATUS_OK when the cursor/chunk is servable.
+paddle_ble_gatt_status_t paddle_ble_transfer_validate_resume_cursor(
+    const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+    uint32_t resume_cursor,
+    uint32_t chunk_index,
+    uint16_t chunk_size);
+
+// DRAFT/TBD test/helper hook: alias for RAM source attach (backward compat).
+// Does not copy source bytes; pointer must remain valid while attached.
 paddle_ble_gatt_status_t paddle_ble_transfer_set_test_source(const uint8_t *session_id,
                                                             const uint8_t *source,
                                                             size_t source_len);

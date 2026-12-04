@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../storage/session_file.h"
+
 // DRAFT BLE stub implementation.
 // NON-BLOCKING CONTRACT: no busy waits, no blocking BLE calls, no flash writes,
 // and no sensor acquisition work in these functions. Real stack integration must
@@ -28,11 +30,16 @@ typedef struct {
 
 static paddle_ble_state_t g_ble;
 
-// DRAFT/TBD: test-only immutable session source pointer. Not owned; must remain
-// valid while selected in tests. Real Phase 2 implementation reads from journal.
-static const uint8_t *g_test_source = NULL;
-static size_t g_test_source_len = 0;
-static uint8_t g_test_source_session_id[PADDLE_BLE_SESSION_ID_LEN];
+// DRAFT/TBD: attached chunk-read source. Not owned; pointer must remain valid
+// while attached. Supports RAM and session_file-backed committed bytes.
+typedef struct {
+    paddle_ble_transfer_source_kind_t kind;
+    uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN];
+    const uint8_t *data;
+    uint32_t len;
+} paddle_ble_transfer_source_t;
+
+static paddle_ble_transfer_source_t g_transfer_source;
 
 // Draft GATT service descriptor placeholder. UUIDs/properties/sizes are TBD.
 // TODO(Phase 2): finalize characteristic properties, security, MTU, and payload
@@ -143,9 +150,8 @@ int paddle_ble_init(void) {
     set_default_device_info(&g_ble.device_info);
     set_default_session_index(&g_ble.session_index);
     set_default_transfer_status(&g_ble.transfer_status);
-    g_test_source = NULL;
-    g_test_source_len = 0;
-    memset(g_test_source_session_id, 0, sizeof(g_test_source_session_id));
+    memset(&g_transfer_source, 0, sizeof(g_transfer_source));
+    g_transfer_source.kind = PADDLE_BLE_TRANSFER_SOURCE_NONE;
 
     // TODO(Phase 0 BLE spike): initialize selected BLE stack here. Keep init
     // deterministic and report failure without blocking forever.
@@ -698,21 +704,115 @@ int paddle_ble_data_chunk_validate(const paddle_ble_data_chunk_t *chunk) {
     return 0;
 }
 
+static paddle_ble_gatt_status_t attach_source_internal(paddle_ble_transfer_source_kind_t kind,
+                                                       const uint8_t *session_id,
+                                                       const uint8_t *data,
+                                                       size_t len) {
+    if (!session_id || (!data && len > 0)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (session_id_is_zero(session_id)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (len > (size_t)UINT32_MAX) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+
+    memset(&g_transfer_source, 0, sizeof(g_transfer_source));
+    g_transfer_source.kind = kind;
+    memcpy(g_transfer_source.session_id, session_id, PADDLE_BLE_SESSION_ID_LEN);
+    g_transfer_source.data = data;
+    g_transfer_source.len = (uint32_t)len;
+
+    // DRAFT/TBD: expose attached source metadata in transfer status snapshot for observability.
+    // This does not select the session or change sync state.
+    g_ble.transfer_status.source_kind = kind;
+    g_ble.transfer_status.source_len = (uint32_t)len;
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
+paddle_ble_gatt_status_t paddle_ble_transfer_attach_ram_source(
+    const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+    const uint8_t *source,
+    size_t source_len) {
+    return attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_RAM, session_id, source, source_len);
+}
+
+paddle_ble_gatt_status_t paddle_ble_transfer_attach_session_file_source(
+    const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+    const struct paddle_session_file *session_file) {
+    if (!session_file) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    // DRAFT/TBD: serve committed bytes only. committed_pos is the safe durable boundary
+    // after recovery/checkpoint; callers should checkpoint before attach if needed.
+    const paddle_session_file_t *sf = (const paddle_session_file_t *)session_file;
+    if (!sf->buf && sf->committed_pos > 0) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (sf->committed_pos > sf->cap) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    return attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_SESSION_FILE,
+                                  session_id, sf->buf, (size_t)sf->committed_pos);
+}
+
+void paddle_ble_transfer_detach_source(void) {
+    memset(&g_transfer_source, 0, sizeof(g_transfer_source));
+    g_transfer_source.kind = PADDLE_BLE_TRANSFER_SOURCE_NONE;
+    g_ble.transfer_status.source_kind = PADDLE_BLE_TRANSFER_SOURCE_NONE;
+    g_ble.transfer_status.source_len = 0;
+}
+
+paddle_ble_gatt_status_t paddle_ble_transfer_validate_resume_cursor(
+    const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
+    uint32_t resume_cursor,
+    uint32_t chunk_index,
+    uint16_t chunk_size) {
+    if (!session_id || session_id_is_zero(session_id)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (!g_ble.initialized) return PADDLE_BLE_GATT_STATUS_BUSY;
+    if (!g_ble.transfer_status.session_selected ||
+        !session_id_eq(session_id, g_ble.transfer_status.selected_session_id)) {
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+
+    uint16_t csz = clamp_chunk_size(chunk_size != 0 ? chunk_size : g_ble.transfer_status.effective_chunk_size);
+    uint64_t offset64 = (uint64_t)chunk_index * (uint64_t)csz;
+    if (offset64 > (uint64_t)UINT32_MAX) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+
+    uint32_t offset = (uint32_t)offset64;
+    uint32_t limit = g_ble.transfer_status.expected_bytes;
+    if (g_transfer_source.kind != PADDLE_BLE_TRANSFER_SOURCE_NONE &&
+        session_id_eq(g_transfer_source.session_id, session_id)) {
+        // DRAFT/TBD: attached source is the authoritative readable byte range.
+        limit = g_transfer_source.len;
+    }
+
+    if (resume_cursor > limit) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (offset > limit) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    // DRAFT/TBD: cursor/index consistency is protocol-defined; for now require cursor to not
+    // point past chunk start+payload when used as byte cursor.
+    (void)resume_cursor;
+    return PADDLE_BLE_GATT_STATUS_OK;
+}
+
 paddle_ble_gatt_status_t paddle_ble_transfer_set_test_source(const uint8_t *session_id,
                                                             const uint8_t *source,
                                                             size_t source_len) {
-    if (!session_id || (!source && source_len > 0)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
-    if (session_id_is_zero(session_id)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
-    memcpy(g_test_source_session_id, session_id, PADDLE_BLE_SESSION_ID_LEN);
-    g_test_source = source;
-    g_test_source_len = source_len;
-    return PADDLE_BLE_GATT_STATUS_OK;
+    // DRAFT/TBD compat hook: alias for RAM attach.
+    return paddle_ble_transfer_attach_ram_source(session_id, source, source_len);
 }
 
 static paddle_ble_gatt_status_t handle_select_session(const paddle_ble_transfer_control_request_t *req,
                                                       paddle_ble_transfer_control_response_t *rsp) {
     if (session_id_is_zero(req->session_id)) {
         fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_INVALID);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    uint32_t select_limit = req->expected_bytes;
+    if (g_transfer_source.kind != PADDLE_BLE_TRANSFER_SOURCE_NONE &&
+        session_id_eq(g_transfer_source.session_id, req->session_id)) {
+        select_limit = g_transfer_source.len;
+        if (req->expected_bytes > 0 && req->expected_bytes < select_limit) {
+            select_limit = req->expected_bytes;
+        }
+    }
+    if (select_limit > 0 && req->resume_cursor > select_limit) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    uint16_t csz = clamp_chunk_size(req->chunk_size);
+    uint64_t offset64 = (uint64_t)req->chunk_index * (uint64_t)csz;
+    if (select_limit > 0 && offset64 > (uint64_t)select_limit) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS);
         return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     }
     // DRAFT/TBD: validate session exists in journal/session index and is readable.
@@ -722,7 +822,7 @@ static paddle_ble_gatt_status_t handle_select_session(const paddle_ble_transfer_
     g_ble.transfer_status.next_chunk_index = req->chunk_index;
     g_ble.transfer_status.expected_bytes = req->expected_bytes;
     g_ble.transfer_status.transferred_bytes = 0;
-    g_ble.transfer_status.effective_chunk_size = clamp_chunk_size(req->chunk_size);
+    g_ble.transfer_status.effective_chunk_size = csz;
     g_ble.transfer_status.phone_commit_acked = false;
     g_ble.transfer_status.delete_requested = false;
     g_ble.transfer_status.deleted = false;
@@ -739,7 +839,21 @@ static paddle_ble_gatt_status_t handle_resume(const paddle_ble_transfer_control_
         fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_STATE);
         return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     }
-    if (req->resume_cursor > g_ble.transfer_status.expected_bytes) {
+    uint32_t limit = g_ble.transfer_status.expected_bytes;
+    if (g_transfer_source.kind != PADDLE_BLE_TRANSFER_SOURCE_NONE &&
+        session_id_eq(g_transfer_source.session_id, req->session_id)) {
+        limit = g_transfer_source.len;
+        if (g_ble.transfer_status.expected_bytes > 0 && g_ble.transfer_status.expected_bytes < limit) {
+            limit = g_ble.transfer_status.expected_bytes;
+        }
+    }
+    if (req->resume_cursor > limit) {
+        fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS);
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+    uint16_t csz = clamp_chunk_size(req->chunk_size != 0 ? req->chunk_size : g_ble.transfer_status.effective_chunk_size);
+    uint64_t offset64 = (uint64_t)req->chunk_index * (uint64_t)csz;
+    if (offset64 > (uint64_t)limit) {
         fill_transfer_response(rsp, req, PADDLE_BLE_TRANSFER_RSP_ERR_BOUNDS);
         return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     }
@@ -918,27 +1032,45 @@ paddle_ble_gatt_status_t paddle_ble_transfer_build_chunk(
     const uint8_t *src = source;
     size_t src_len = source_len;
     if (!src) {
-        // DRAFT/TBD: fall back to test source only if session matches.
-        if (!g_test_source || !session_id_eq(g_test_source_session_id, req->session_id)) {
+        // DRAFT/TBD: fall back to attached RAM/session_file source when session matches.
+        if (g_transfer_source.kind == PADDLE_BLE_TRANSFER_SOURCE_NONE ||
+            !session_id_eq(g_transfer_source.session_id, req->session_id)) {
+            g_ble.transfer_status.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
             return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
         }
-        src = g_test_source;
-        src_len = g_test_source_len;
+        src = g_transfer_source.data;
+        src_len = (size_t)g_transfer_source.len;
+    }
+    if (!src && src_len > 0) {
+        g_ble.transfer_status.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     }
 
     uint16_t csz = clamp_chunk_size(req->chunk_size != 0 ? req->chunk_size : g_ble.transfer_status.effective_chunk_size);
     uint32_t idx = req->chunk_index;
     uint64_t offset64 = (uint64_t)idx * (uint64_t)csz;
-    if (offset64 > (uint64_t)src_len) {
+    uint32_t limit = (uint32_t)(src_len > UINT32_MAX ? UINT32_MAX : src_len);
+    if (g_ble.transfer_status.expected_bytes > 0 && g_ble.transfer_status.expected_bytes < limit) {
+        // DRAFT/TBD: never serve past selected session's expected byte length.
+        limit = g_ble.transfer_status.expected_bytes;
+    }
+
+    // DRAFT/TBD: validate resume cursor bounds against servable range.
+    if (req->resume_cursor > limit) {
+        g_ble.transfer_status.last_error = PADDLE_BLE_ERR_OUT_OF_RANGE;
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    }
+
+    if (offset64 > (uint64_t)limit) {
         g_ble.transfer_status.last_error = PADDLE_BLE_ERR_OUT_OF_RANGE;
         return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     }
     size_t offset = (size_t)offset64;
-    size_t remaining = src_len - offset;
+    size_t remaining = (size_t)limit - offset;
     uint16_t payload_len = (uint16_t)(remaining < csz ? remaining : csz);
 
     out_chunk->header.version = PADDLE_BLE_DATA_CHUNK_SER_VER;
-    out_chunk->header.flags = (offset + payload_len >= src_len) ? 0x01u : 0x00u; // DRAFT/TBD: last-chunk flag
+    out_chunk->header.flags = (offset + payload_len >= (size_t)limit) ? 0x01u : 0x00u; // DRAFT/TBD: last-chunk flag
     out_chunk->header.header_len = PADDLE_BLE_DATA_CHUNK_HEADER_SIZE;
     memcpy(out_chunk->header.session_id, req->session_id, PADDLE_BLE_SESSION_ID_LEN);
     out_chunk->header.chunk_index = idx;
