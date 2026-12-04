@@ -16,6 +16,7 @@
 - `firmware/tests/test_ble_transfer_control.c` — host cc smoke tests for DRAFT/TBD transfer control/data chunk structures, bounds-checked handlers, and non-blocking resume/chunk/ack/delete state transitions.
 - `firmware/tests/test_ble_transfer_chunk_source.c` — host cc smoke tests for DRAFT/TBD RAM/session_file-backed chunk source attach, bounds/resume-cursor validation, and draft CRC chunk serving.
 - `firmware/tests/test_ble_notify_mtu_outbox.c` — host cc smoke tests for DRAFT/TBD MTU-aware max chunk sizing, notify queue/outbox placeholder, backpressure/error status, and bounded non-blocking poll behavior.
+- `firmware/tests/test_ble_sync_e2e.c` — host cc end-to-end smoke test for DRAFT/TBD BLE sync stub flow: attach RAM/session_file source, request chunk, build chunk, enqueue notify/outbox, poll drain, chunk ack through commit, commit ack, and delete guard.
 
 ## GATT Capabilities Mapped (draft)
 
@@ -85,6 +86,17 @@ cc -std=c11 -Wall -Wextra -Wpedantic -I. \
   firmware/ble/ble_service.c \
   firmware/tests/test_ble_notify_mtu_outbox.c \
   -o /tmp/test_ble_notify_mtu_outbox && /tmp/test_ble_notify_mtu_outbox
+
+# Phase 2 prep: end-to-end draft sync stub flow (RAM/session_file source,
+# request/build chunk, notify enqueue/outbox, poll drain, commit ack, delete guard)
+cc -std=c11 -Wall -Wextra -Wpedantic -I. \
+  firmware/ble/ble_service.c \
+  firmware/storage/session_file.c \
+  firmware/protocol/session_header_v0.c \
+  firmware/protocol/candidate_event_v0.c \
+  firmware/protocol/session_trailer_v0.c \
+  firmware/tests/test_ble_sync_e2e.c \
+  -o /tmp/test_ble_sync_e2e && /tmp/test_ble_sync_e2e
 ```
 
 Expected output:
@@ -94,5 +106,6 @@ Expected output:
 - `test_ble_transfer_control: PASS`
 - `test_ble_transfer_chunk_source: PASS`
 - `test_ble_notify_mtu_outbox: PASS`
+- `test_ble_sync_e2e: PASS`
 
 Future hardware checks (Phase 0/2): BLE advertise/connect on Android+iOS, MTU negotiation, GATT read/notify under IMU+PDM+flash load, disconnect/resume/corruption/duplicate transfer tests.
