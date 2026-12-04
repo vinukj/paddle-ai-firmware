@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'debug_ble_sync_demo_screen.dart';
 import 'sync_center_screen.dart';
 
 /// Temporary scaffold home. Replace with onboarding/sync/report navigation.
@@ -36,6 +37,26 @@ class ScaffoldHomeScreen extends StatelessWidget {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     builder: (_) => const SyncCenterScreen(),
+                  ),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.bug_report),
+              title: const Text('DEBUG / DEMO: BLE Sync'),
+              subtitle: const Text(
+                'Exercises FakeBleGattClient + BleGattTransportAdapter + '
+                'SessionSyncOrchestrator against a draft golden artifact. '
+                'Not for production.',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const DebugBleSyncDemoScreen(),
                   ),
                 );
               },
