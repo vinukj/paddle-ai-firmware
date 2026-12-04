@@ -355,11 +355,20 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('No cloud upload'), findsWidgets);
+      expect(find.textContaining('Local-only export'), findsWidgets);
+      expect(
+        find.byKey(const Key('session-report-export-output-path')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Output path: /tmp/paddle-export/s1'),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const Key('session-report-export-privacy-labels')),
         findsOneWidget,
       );
-      expect(find.textContaining('Local-only export'), findsOneWidget);
+      expect(find.textContaining('Local-only export'), findsWidgets);
       expect(
         find.byKey(const Key('session-report-export-parsed-summary-status')),
         findsOneWidget,

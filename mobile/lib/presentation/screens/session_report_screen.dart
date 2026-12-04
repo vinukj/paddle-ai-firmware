@@ -94,12 +94,12 @@ class _SessionReportScreenState extends State<SessionReportScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'No cloud upload performed. Files are local share-prep artifacts.',
+                  'Local-only export. No cloud upload performed. Files are local share-prep artifacts.',
                   key: Key('session-report-export-no-cloud-label'),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Output: ${bundle.outputDirectoryPath}',
+                  'Output path: ${bundle.outputDirectoryPath}',
                   key: const Key('session-report-export-output-path'),
                 ),
                 const SizedBox(height: 8),

@@ -97,12 +97,12 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const Text(
-                  'No cloud upload performed. Files are local share-prep artifacts.',
+                  'Local-only export. No cloud upload performed. Files are local share-prep artifacts.',
                   key: Key('session-detail-export-no-cloud-label'),
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Output: ${bundle.outputDirectoryPath}',
+                  'Output path: ${bundle.outputDirectoryPath}',
                   key: const Key('session-detail-export-output-path'),
                 ),
                 const SizedBox(height: 8),
