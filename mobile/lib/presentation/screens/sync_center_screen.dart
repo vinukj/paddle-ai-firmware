@@ -173,6 +173,76 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
     await _dataFuture;
   }
 
+  Future<void> _deleteLocalArtifact(Session session) async {
+    final artifact = await _artifactRepository.getArtifact(session.sessionUuid);
+    if (artifact == null) {
+      if (!mounted) return;
+      setState(() {
+        _syncStatus =
+            'No local artifact to delete for ${session.sessionUuid}.';
+      });
+      return;
+    }
+
+    if (!canCleanupLocalSyncArtifact(session.syncState)) {
+      if (!mounted) return;
+      setState(() {
+        _syncStatus =
+            'Local artifact cleanup blocked for ${session.sessionUuid}: '
+            '${localSyncArtifactCleanupBlockedReason(session.syncState)}';
+      });
+      return;
+    }
+
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          key: Key('delete-local-artifact-dialog-${session.sessionUuid}'),
+          title: const Text('Delete local raw artifact?'),
+          content: Text(
+            'Delete the local raw sync artifact for ${session.sessionUuid}? '
+            'This removes local raw bytes used for reprocessing. Session '
+            'metadata and commit records remain. This cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: Key(
+                'confirm-delete-local-artifact-${session.sessionUuid}',
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete local artifact'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    // Re-check safety guard at delete time.
+    if (!canCleanupLocalSyncArtifact(session.syncState)) {
+      setState(() {
+        _syncStatus =
+            'Local artifact cleanup blocked for ${session.sessionUuid}: '
+            '${localSyncArtifactCleanupBlockedReason(session.syncState)}';
+      });
+      return;
+    }
+
+    await _artifactRepository.deleteArtifact(session.sessionUuid);
+    if (!mounted) return;
+    setState(() {
+      _syncStatus = 'Deleted local artifact for ${session.sessionUuid}.';
+      _dataFuture = _loadData();
+    });
+  }
+
   Future<void> _runDemoSync(Session session) async {
     final orchestrator = _orchestrator;
     final transport = _transport;
@@ -362,6 +432,9 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                     session.syncState == SessionSyncState.committed &&
                     _syncedSessionId == session.sessionUuid &&
                     _orchestrator!.stateMachine.state == SyncState.synced,
+                canDeleteLocalArtifact: !_syncInProgress &&
+                    artifact != null &&
+                    canCleanupLocalSyncArtifact(session.syncState),
                 onSync: () => _runDemoSync(session),
                 onViewDetails: () {
                   Navigator.of(context).push(
@@ -442,6 +515,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                     }
                   }
                 },
+                onDeleteLocalArtifact: () => _deleteLocalArtifact(session),
               );
             },
           );
@@ -534,10 +608,12 @@ class _SessionSyncCard extends StatelessWidget {
     required this.artifact,
     required this.canSync,
     required this.canDeleteDeviceCopy,
+    required this.canDeleteLocalArtifact,
     required this.onSync,
     required this.onViewDetails,
     required this.onViewReport,
     required this.onDeleteDeviceCopy,
+    required this.onDeleteLocalArtifact,
     this.isFailed = false,
     this.failureMessage,
   });
@@ -546,10 +622,12 @@ class _SessionSyncCard extends StatelessWidget {
   final RawSyncArtifact? artifact;
   final bool canSync;
   final bool canDeleteDeviceCopy;
+  final bool canDeleteLocalArtifact;
   final VoidCallback onSync;
   final VoidCallback onViewDetails;
   final VoidCallback onViewReport;
   final VoidCallback onDeleteDeviceCopy;
+  final VoidCallback onDeleteLocalArtifact;
   final bool isFailed;
   final String? failureMessage;
 
@@ -646,6 +724,14 @@ class _SessionSyncCard extends StatelessWidget {
                         : 'Delete device copy after ACK',
                   ),
                 ),
+                if (artifact != null)
+                  OutlinedButton.icon(
+                    key: Key('delete-local-artifact-${session.sessionUuid}'),
+                    onPressed:
+                        canDeleteLocalArtifact ? onDeleteLocalArtifact : null,
+                    icon: const Icon(Icons.cleaning_services_outlined),
+                    label: const Text('Delete local artifact'),
+                  ),
               ],
             ),
             if (session.syncState != SessionSyncState.committed &&
@@ -653,7 +739,25 @@ class _SessionSyncCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  'Delete disabled until verified durable commit + ACK.',
+                  'Device copy delete disabled until verified durable commit + ACK.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            if (artifact != null && !canCleanupLocalSyncArtifact(session.syncState))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  localSyncArtifactCleanupBlockedReason(session.syncState),
+                  key: Key('local-artifact-cleanup-blocked-${session.sessionUuid}'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            if (artifact != null && canCleanupLocalSyncArtifact(session.syncState))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Local artifact cleanup removes raw bytes used for reprocessing; session records remain.',
+                  key: Key('local-artifact-cleanup-hint-${session.sessionUuid}'),
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),

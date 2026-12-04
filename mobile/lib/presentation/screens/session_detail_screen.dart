@@ -59,6 +59,66 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     return _SessionDetailData(session: session, artifact: artifact);
   }
 
+  Future<void> _deleteLocalArtifact(Session session) async {
+    final repo = widget.syncArtifactRepository;
+    if (repo == null) return;
+    final artifact = await repo.getArtifact(session.sessionUuid);
+    if (artifact == null || !mounted) return;
+
+    if (!canCleanupLocalSyncArtifact(session.syncState)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            localSyncArtifactCleanupBlockedReason(session.syncState),
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          key: const Key('session-detail-delete-local-artifact-dialog'),
+          title: const Text('Delete local raw artifact?'),
+          content: Text(
+            'Delete the local raw sync artifact for ${session.sessionUuid}? '
+            'This removes local raw bytes used for reprocessing. Session '
+            'metadata and commit records remain. This cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('session-detail-confirm-delete-local-artifact'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete local artifact'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+    if (!canCleanupLocalSyncArtifact(session.syncState)) return;
+
+    await repo.deleteArtifact(session.sessionUuid);
+    if (!mounted) return;
+    setState(() {
+      _dataFuture = _load();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content:
+            Text('Deleted local artifact for ${session.sessionUuid}.'),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -90,6 +150,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
           return _SessionDetailBody(
             session: session,
             artifact: data?.artifact,
+            onDeleteLocalArtifact:
+                widget.syncArtifactRepository == null
+                    ? null
+                    : () => _deleteLocalArtifact(session),
           );
         },
       ),
@@ -98,10 +162,15 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 }
 
 class _SessionDetailBody extends StatelessWidget {
-  const _SessionDetailBody({required this.session, required this.artifact});
+  const _SessionDetailBody({
+    required this.session,
+    required this.artifact,
+    this.onDeleteLocalArtifact,
+  });
 
   final Session session;
   final RawSyncArtifact? artifact;
+  final VoidCallback? onDeleteLocalArtifact;
 
   @override
   Widget build(BuildContext context) {
@@ -112,7 +181,11 @@ class _SessionDetailBody extends StatelessWidget {
         const SizedBox(height: 12),
         _SessionMetadataCard(session: session),
         const SizedBox(height: 12),
-        _RawSyncArtifactPresenceCard(artifact: artifact),
+        _RawSyncArtifactPresenceCard(
+          session: session,
+          artifact: artifact,
+          onDeleteLocalArtifact: onDeleteLocalArtifact,
+        ),
         if (artifact?.rawBytes != null) ...[
           const SizedBox(height: 12),
           _ParsedSessionFileSummaryCard(rawBytes: artifact!.rawBytes!),
@@ -236,13 +309,20 @@ class _SessionMetadataCard extends StatelessWidget {
 }
 
 class _RawSyncArtifactPresenceCard extends StatelessWidget {
-  const _RawSyncArtifactPresenceCard({required this.artifact});
+  const _RawSyncArtifactPresenceCard({
+    required this.session,
+    required this.artifact,
+    this.onDeleteLocalArtifact,
+  });
 
+  final Session session;
   final RawSyncArtifact? artifact;
+  final VoidCallback? onDeleteLocalArtifact;
 
   @override
   Widget build(BuildContext context) {
     final artifact = this.artifact;
+    final artifactPresent = artifact != null;
     return Card(
       key: const Key('session-detail-artifact-card'),
       child: Padding(
@@ -293,6 +373,29 @@ class _RawSyncArtifactPresenceCard extends StatelessWidget {
                 artifact.rawBytes == null ? 'no' : 'yes',
                 key: const Key('session-detail-artifact-raw-bytes-available'),
               ),
+              if (onDeleteLocalArtifact != null && artifactPresent) ...[
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  key: const Key('session-detail-delete-local-artifact'),
+                  onPressed: canCleanupLocalSyncArtifact(session.syncState)
+                      ? onDeleteLocalArtifact
+                      : null,
+                  icon: const Icon(Icons.cleaning_services_outlined),
+                  label: const Text('Delete local artifact'),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  canCleanupLocalSyncArtifact(session.syncState)
+                      ? 'Local artifact cleanup removes raw bytes used for reprocessing; session records remain.'
+                      : localSyncArtifactCleanupBlockedReason(session.syncState),
+                  key: Key(
+                    canCleanupLocalSyncArtifact(session.syncState)
+                        ? 'session-detail-local-artifact-cleanup-hint'
+                        : 'session-detail-local-artifact-cleanup-blocked',
+                  ),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
             ],
           ],
         ),

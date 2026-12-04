@@ -288,5 +288,116 @@ void main() {
       expect(find.text('Artifact present: no'), findsOneWidget);
       expect(find.text('Artifact status: not found'), findsOneWidget);
     });
+
+    testWidgets('blocks local artifact cleanup when session sync state is unsafe',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session('s1', syncState: SessionSyncState.transferred),
+      );
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's1',
+          pathOrBlobRef: 'demo/s1.bin',
+          byteLength: 123,
+          contentDigest: 'sha256:s1',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionDetailScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.dragUntilVisible(
+        find.byKey(const Key('session-detail-delete-local-artifact')),
+        find.byType(ListView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+
+      final button = tester.widget<OutlinedButton>(
+        find.byKey(const Key('session-detail-delete-local-artifact')),
+      );
+      expect(button.onPressed, isNull);
+      expect(
+        find.byKey(const Key('session-detail-local-artifact-cleanup-blocked')),
+        findsOneWidget,
+      );
+      expect(await artifactRepo.getArtifact('s1'), isNotNull);
+    });
+
+    testWidgets('deletes local artifact from detail screen after confirmation when allowed',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session('s1', syncState: SessionSyncState.committed),
+      );
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's1',
+          pathOrBlobRef: 'demo/s1.bin',
+          byteLength: 123,
+          contentDigest: 'sha256:s1',
+          committedAt: DateTime.utc(2026, 1, 1),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionDetailScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.dragUntilVisible(
+        find.byKey(const Key('session-detail-delete-local-artifact')),
+        find.byType(ListView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('session-detail-delete-local-artifact')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('session-detail-delete-local-artifact-dialog')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('session-detail-confirm-delete-local-artifact')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(await artifactRepo.getArtifact('s1'), isNull);
+      expect(find.text('Deleted local artifact for s1.'), findsOneWidget);
+
+      await tester.dragUntilVisible(
+        find.byKey(const Key('session-detail-artifact-card')),
+        find.byType(ListView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Artifact present: no'), findsOneWidget);
+      expect(
+        find.byKey(const Key('session-detail-delete-local-artifact')),
+        findsNothing,
+      );
+    });
   });
 }

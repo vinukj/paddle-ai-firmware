@@ -337,4 +337,158 @@ void main() {
       expect(find.byKey(const Key('sync-retry-button')), findsNothing);
     });
   });
+
+  group('SyncCenterScreen local artifact cleanup', () {
+    testWidgets('blocks local artifact cleanup when session is not durably committed',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session(
+          uuid: 's-transferred',
+          syncState: SessionSyncState.transferred,
+          integrityStatus: 'transferred',
+        ),
+      );
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's-transferred',
+          pathOrBlobRef: 'demo/s-transferred.bin',
+          byteLength: 64,
+          contentDigest: 'sha256:s-transferred',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final deleteButton = tester.widget<OutlinedButton>(
+        find.byKey(const Key('delete-local-artifact-s-transferred')),
+      );
+      expect(deleteButton.onPressed, isNull);
+      expect(
+        find.byKey(const Key('local-artifact-cleanup-blocked-s-transferred')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('not verified/committed'),
+        findsOneWidget,
+      );
+      expect(await artifactRepo.getArtifact('s-transferred'), isNotNull);
+    });
+
+    testWidgets('deletes local artifact after confirmation when session is committed',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session(uuid: 's-committed', syncState: SessionSyncState.committed),
+      );
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's-committed',
+          pathOrBlobRef: 'demo/s-committed.bin',
+          byteLength: 128,
+          contentDigest: 'sha256:s-committed',
+          verifiedAt: DateTime.utc(2026, 1, 1),
+          committedAt: DateTime.utc(2026, 1, 1, 0, 1),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('local-artifact-cleanup-hint-s-committed')),
+        findsOneWidget,
+      );
+
+      await tester.dragUntilVisible(
+        find.byKey(const Key('delete-local-artifact-s-committed')),
+        find.byType(ListView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('delete-local-artifact-s-committed')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('delete-local-artifact-dialog-s-committed')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('confirm-delete-local-artifact-s-committed')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(await artifactRepo.getArtifact('s-committed'), isNull);
+      expect(
+        find.text('Deleted local artifact for s-committed.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('delete-local-artifact-s-committed')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('does not delete local artifact when confirmation is cancelled',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(
+        _session(uuid: 's-committed', syncState: SessionSyncState.committed),
+      );
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's-committed',
+          pathOrBlobRef: 'demo/s-committed.bin',
+          byteLength: 128,
+          contentDigest: 'sha256:s-committed',
+          committedAt: DateTime.utc(2026, 1, 1),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SyncCenterScreen(
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.dragUntilVisible(
+        find.byKey(const Key('delete-local-artifact-s-committed')),
+        find.byType(ListView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('delete-local-artifact-s-committed')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      expect(await artifactRepo.getArtifact('s-committed'), isNotNull);
+    });
+  });
 }
