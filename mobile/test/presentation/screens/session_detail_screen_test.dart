@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:paddle_mobile/analysis/session_report.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_sync_artifact_repository.dart';
 import 'package:paddle_mobile/domain/entities/raw_sync_artifact.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
 import 'package:paddle_mobile/domain/repositories/sync_artifact_repository.dart';
+import 'package:paddle_mobile/export/session_export_models.dart';
+import 'package:paddle_mobile/export/session_export_service.dart';
 import 'package:paddle_mobile/presentation/screens/debug_ble_sync_demo_screen.dart';
 import 'package:paddle_mobile/presentation/screens/session_detail_screen.dart';
 
@@ -42,6 +45,42 @@ class _ThrowingSyncArtifactRepository implements SyncArtifactRepository {
 
   @override
   Future<void> saveArtifact(RawSyncArtifact artifact) async {}
+}
+
+class _FakeSessionExportService implements SessionExportService {
+  SessionReport? lastReport;
+
+  @override
+  Future<SessionExportBundle> prepareSessionExport(SessionReport report) async {
+    lastReport = report;
+    return SessionExportBundle(
+      sessionUuid: report.session.sessionUuid,
+      outputDirectoryPath: '/tmp/paddle-export/${report.session.sessionUuid}',
+      metadata: SessionExportMetadata(
+        formatVersion: 'session-export-v1',
+        sessionUuid: report.session.sessionUuid,
+        createdAtIso8601: '2026-01-02T03:04:05.000Z',
+        privacyLabels: const <ExportPrivacyLabel>[
+          ExportPrivacyLabel.localOnlyNoCloudUpload,
+          ExportPrivacyLabel.containsSessionMetadata,
+          ExportPrivacyLabel.reviewBeforeSharing,
+        ],
+        reportIncluded: true,
+        artifactMetadataIncluded: report.rawSyncArtifact != null,
+        rawArtifactBytesIncluded: false,
+        artifactPresent: report.rawSyncArtifact != null,
+        artifactByteLength: report.rawSyncArtifact?.byteLength,
+        artifactContentDigest: report.rawSyncArtifact?.contentDigest,
+      ),
+      files: const <SessionExportFile>[
+        SessionExportFile(
+          kind: 'export_metadata',
+          path: '/tmp/paddle-export/s1/export_metadata.json',
+          byteLength: 10,
+        ),
+      ],
+    );
+  }
 }
 
 void main() {
@@ -398,6 +437,41 @@ void main() {
         find.byKey(const Key('session-detail-delete-local-artifact')),
         findsNothing,
       );
+    });
+
+    testWidgets('prepares local export and shows privacy labels', (tester) async {
+      final repo = InMemorySessionRepository();
+      final exportService = _FakeSessionExportService();
+      await repo.saveCommittedSession(_session('s1'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionDetailScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            exportService: exportService,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('session-detail-export-button')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('session-detail-export-button')));
+      await tester.pumpAndSettle();
+
+      expect(exportService.lastReport, isNotNull);
+      expect(exportService.lastReport!.session.sessionUuid, 's1');
+      expect(find.byKey(const Key('session-detail-export-dialog')), findsOneWidget);
+      expect(
+        find.byKey(const Key('session-detail-export-no-cloud-label')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('No cloud upload'), findsWidgets);
+      expect(
+        find.byKey(const Key('session-detail-export-privacy-labels')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Local-only export'), findsOneWidget);
     });
   });
 }

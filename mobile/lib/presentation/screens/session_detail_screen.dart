@@ -1,11 +1,14 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../../analysis/session_report_builder.dart';
 import '../../domain/entities/raw_sync_artifact.dart';
 import '../../domain/entities/session.dart';
 import '../../domain/repositories/session_repository.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
+import '../../export/session_export_service.dart';
 import '../../protocol/session_file_v0.dart';
 
 /// Session detail screen (§7).
@@ -19,12 +22,16 @@ class SessionDetailScreen extends StatefulWidget {
     required this.sessionUuid,
     required this.sessionRepository,
     this.syncArtifactRepository,
+    this.reportBuilder,
+    this.exportService,
     this.title = 'Session Detail',
   });
 
   final String sessionUuid;
   final SessionRepository sessionRepository;
   final SyncArtifactRepository? syncArtifactRepository;
+  final SessionReportBuilder? reportBuilder;
+  final SessionExportService? exportService;
   final String title;
 
   @override
@@ -40,11 +47,89 @@ class _SessionDetailData {
 
 class _SessionDetailScreenState extends State<SessionDetailScreen> {
   late Future<_SessionDetailData> _dataFuture;
+  late final SessionReportBuilder _reportBuilder;
+  late final SessionExportService _exportService;
+  bool _exporting = false;
 
   @override
   void initState() {
     super.initState();
+    _reportBuilder = widget.reportBuilder ??
+        SessionReportBuilder(
+          sessionRepository: widget.sessionRepository,
+          syncArtifactRepository: widget.syncArtifactRepository,
+        );
+    _exportService = widget.exportService ??
+        LocalSessionExportServiceStub(
+          baseDirectory: Directory(
+            '${Directory.systemTemp.path}/paddle_mobile_exports',
+          ),
+        );
     _dataFuture = _load();
+  }
+
+  Future<void> _prepareExport() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final report = await _reportBuilder.build(widget.sessionUuid);
+      if (!mounted) return;
+      if (report == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Session not found for export.')),
+        );
+        return;
+      }
+      final bundle = await _exportService.prepareSessionExport(report);
+      if (!mounted) return;
+      final labels = bundle.metadata.privacyLabels
+          .map((l) => '• ${l.description}')
+          .join('\n');
+      setState(() => _exporting = false);
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const Key('session-detail-export-dialog'),
+          title: const Text('Local export prepared (draft)'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'No cloud upload performed. Files are local share-prep artifacts.',
+                  key: Key('session-detail-export-no-cloud-label'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Output: ${bundle.outputDirectoryPath}',
+                  key: const Key('session-detail-export-output-path'),
+                ),
+                const SizedBox(height: 8),
+                const Text('Privacy labels:'),
+                Text(
+                  labels,
+                  key: const Key('session-detail-export-privacy-labels'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Export failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   Future<_SessionDetailData> _load() async {
@@ -122,7 +207,23 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          IconButton(
+            key: const Key('session-detail-export-button'),
+            tooltip: 'Prepare local export (draft, no cloud upload)',
+            onPressed: _exporting ? null : _prepareExport,
+            icon: _exporting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.upload_file),
+          ),
+        ],
+      ),
       body: FutureBuilder<_SessionDetailData>(
         future: _dataFuture,
         builder: (context, snapshot) {

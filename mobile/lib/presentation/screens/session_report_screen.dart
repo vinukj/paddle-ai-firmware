@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import '../../analysis/session_report_builder.dart';
 import '../../domain/entities/session_metric.dart';
 import '../../domain/repositories/session_repository.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
+import '../../export/session_export_service.dart';
 import '../../protocol/session_file_v0.dart';
 
 /// Session report skeleton (§7, M3).
@@ -21,6 +23,7 @@ class SessionReportScreen extends StatefulWidget {
     required this.sessionRepository,
     this.syncArtifactRepository,
     this.reportBuilder,
+    this.exportService,
     this.title = 'Session Report',
   });
 
@@ -28,6 +31,7 @@ class SessionReportScreen extends StatefulWidget {
   final SessionRepository sessionRepository;
   final SyncArtifactRepository? syncArtifactRepository;
   final SessionReportBuilder? reportBuilder;
+  final SessionExportService? exportService;
   final String title;
 
   @override
@@ -36,7 +40,10 @@ class SessionReportScreen extends StatefulWidget {
 
 class _SessionReportScreenState extends State<SessionReportScreen> {
   late final SessionReportBuilder _builder;
+  late final SessionExportService _exportService;
   late Future<SessionReport?> _reportFuture;
+  SessionReport? _lastReport;
+  bool _exporting = false;
 
   @override
   void initState() {
@@ -46,13 +53,100 @@ class _SessionReportScreenState extends State<SessionReportScreen> {
           sessionRepository: widget.sessionRepository,
           syncArtifactRepository: widget.syncArtifactRepository,
         );
-    _reportFuture = _builder.build(widget.sessionUuid);
+    _exportService = widget.exportService ??
+        LocalSessionExportServiceStub(
+          baseDirectory: Directory(
+            '${Directory.systemTemp.path}/paddle_mobile_exports',
+          ),
+        );
+    _reportFuture = _builder.build(widget.sessionUuid).then((r) {
+      if (mounted) {
+        setState(() => _lastReport = r);
+      } else {
+        _lastReport = r;
+      }
+      return r;
+    });
+  }
+
+  Future<void> _prepareExport() async {
+    final report = _lastReport;
+    if (report == null || _exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final bundle = await _exportService.prepareSessionExport(report);
+      if (!mounted) return;
+      final labels = bundle.metadata.privacyLabels
+          .map((l) => '• ${l.description}')
+          .join('\n');
+      setState(() => _exporting = false);
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          key: const Key('session-report-export-dialog'),
+          title: const Text('Local export prepared (draft)'),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'No cloud upload performed. Files are local share-prep artifacts.',
+                  key: Key('session-report-export-no-cloud-label'),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Output: ${bundle.outputDirectoryPath}',
+                  key: const Key('session-report-export-output-path'),
+                ),
+                const SizedBox(height: 8),
+                const Text('Privacy labels:'),
+                Text(
+                  labels,
+                  key: const Key('session-report-export-privacy-labels'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Export failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final canExport = !_exporting && _lastReport != null;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        actions: [
+          IconButton(
+            key: const Key('session-report-export-button'),
+            tooltip: 'Prepare local export (draft, no cloud upload)',
+            onPressed: canExport ? _prepareExport : null,
+            icon: _exporting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.upload_file),
+          ),
+        ],
+      ),
       body: FutureBuilder<SessionReport?>(
         future: _reportFuture,
         builder: (context, snapshot) {
