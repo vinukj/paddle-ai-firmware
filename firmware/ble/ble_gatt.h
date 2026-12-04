@@ -44,6 +44,38 @@ typedef enum {
     PADDLE_BLE_GATT_PROP_INDICATE = 1u << 3,
 } paddle_ble_gatt_prop_t;
 
+// ---------------------------------------------------------------------------
+// DRAFT/TBD: MTU/chunk sizing + notify outbox placeholders (docs/paddle.md §6).
+// These are stack-agnostic stubs; freeze ATT/MTU semantics in protocol/.
+// ---------------------------------------------------------------------------
+
+#define PADDLE_BLE_ATT_MTU_DEFAULT           23u  // DRAFT/TBD: BLE minimum ATT MTU
+#define PADDLE_BLE_ATT_MTU_MIN               23u  // DRAFT/TBD
+#define PADDLE_BLE_ATT_MTU_MAX               247u // DRAFT/TBD: common nRF52840 max ATT MTU
+#define PADDLE_BLE_ATT_NOTIFY_OVERHEAD       3u   // DRAFT/TBD: ATT notification header bytes
+#define PADDLE_BLE_NOTIFY_OUTBOX_CAP         4u   // DRAFT/TBD: small bounded draft queue
+#define PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX 244u // DRAFT/TBD: bounded payload copy per slot
+
+// DRAFT/TBD: notify outbox entry snapshot. Payload is truncated/rejected at
+// enqueue time if it exceeds PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX; callers must
+// size chunks using paddle_ble_gatt_max_notify_payload().
+typedef struct {
+    char char_uuid[40]; // DRAFT/TBD: UUID string placeholder
+    uint16_t payload_len;
+    uint8_t payload[PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX];
+} paddle_ble_notify_outbox_entry_t;
+
+// DRAFT/TBD: bounded notify outbox status for backpressure/diagnostics.
+typedef struct {
+    uint16_t depth;
+    uint16_t capacity;
+    uint16_t enqueued_total;
+    uint16_t dequeued_total;
+    uint16_t dropped_backpressure;
+    uint16_t last_payload_len;
+    bool backpressure;
+} paddle_ble_notify_outbox_status_t;
+
 typedef struct {
     const char *uuid;       // draft UUID string placeholder; binary UUID TBD
     uint32_t properties;    // bitset of paddle_ble_gatt_prop_t
@@ -213,6 +245,7 @@ typedef enum {
     PADDLE_BLE_ERR_LOW_BATTERY,
     PADDLE_BLE_ERR_SESSION_INCOMPLETE,
     PADDLE_BLE_ERR_INVALID_REQUEST,
+    PADDLE_BLE_ERR_BACKPRESSURE,     // DRAFT/TBD: notify outbox full / pacing backpressure
 } paddle_ble_error_t;
 
 typedef enum {

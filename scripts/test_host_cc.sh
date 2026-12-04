@@ -25,7 +25,8 @@ for t in \
   firmware/tests/test_session_recorder_manager.c \
   firmware/tests/test_ble_gatt_session_index.c \
   firmware/tests/test_ble_transfer_control.c \
-  firmware/tests/test_ble_transfer_chunk_source.c; do
+  firmware/tests/test_ble_transfer_chunk_source.c \
+  firmware/tests/test_ble_notify_mtu_outbox.c; do
   base=$(basename "$t" .c)
   out="/tmp/$base"
   srcs=()
@@ -40,6 +41,7 @@ for t in \
     *test_session_recorder_manager.c) srcs=(firmware/recorder/session_recorder_manager.c firmware/recorder/recorder.c firmware/detector/ring_buffer.c firmware/detector/candidate_detector.c firmware/detector/feature_window.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_header_v0.c firmware/protocol/session_trailer_v0.c firmware/storage/session_file.c "$t");;
     *test_ble_gatt_session_index.c|*test_ble_transfer_control.c) srcs=(firmware/ble/ble_service.c "$t");;
     *test_ble_transfer_chunk_source.c) srcs=(firmware/ble/ble_service.c firmware/storage/session_file.c firmware/protocol/session_header_v0.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_trailer_v0.c "$t");;
+    *test_ble_notify_mtu_outbox.c) srcs=(firmware/ble/ble_service.c "$t");;
     *) echo "unknown test $t"; fail=$((fail+1)); continue;;
   esac
   echo "== $base =="

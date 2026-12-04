@@ -27,8 +27,10 @@ typedef struct {
     bool initialized;
     bool advertising;
     bool connected;
-    uint16_t mtu;                 // negotiated MTU; 0 when unknown/disconnected
+    uint16_t mtu;                 // negotiated ATT MTU; 0 when unknown/disconnected
     paddle_ble_error_t last_error;
+    // DRAFT/TBD: notify outbox/backpressure snapshot (docs/paddle.md §6).
+    paddle_ble_notify_outbox_status_t notify_outbox;
 } paddle_ble_status_t;
 
 // Non-blocking lifecycle/control. Safe to call from loop/task context; must not
@@ -58,6 +60,38 @@ int paddle_ble_gatt_service_init(void); // idempotent; may be called by paddle_b
 int paddle_ble_gatt_poll(void);         // non-blocking GATT event/notify placeholder
 
 // ---------------------------------------------------------------------------
+// DRAFT/TBD: MTU-aware sizing, notify queue/outbox, and backpressure
+// (docs/paddle.md §6). Non-blocking; bounds-checked; no radio/flash/sensor I/O.
+// ---------------------------------------------------------------------------
+
+// Set negotiated ATT MTU (DRAFT/TBD test/stack hook). 0 means unknown; effective
+// MTU falls back to PADDLE_BLE_ATT_MTU_DEFAULT. Values are clamped to
+// [PADDLE_BLE_ATT_MTU_DEFAULT, PADDLE_BLE_ATT_MTU_MAX].
+void paddle_ble_gatt_set_negotiated_mtu(uint16_t mtu);
+uint16_t paddle_ble_gatt_get_negotiated_mtu(void);
+
+// DRAFT/TBD test/stack hook: set connection state for stub poll/backpressure behavior.
+void paddle_ble_gatt_set_connected(bool connected);
+
+// Max notify payload bytes for current effective MTU (ATT MTU - 3), capped to
+// PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX. DRAFT/TBD.
+uint16_t paddle_ble_gatt_max_notify_payload(void);
+
+// MTU-aware max chunk payload for DATA_CHUNK. Uses negotiated MTU when known,
+// otherwise PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES. DRAFT/TBD: finalize with frozen
+// chunk header/MTU semantics in protocol/.
+uint16_t paddle_ble_transfer_effective_chunk_size(uint16_t requested);
+
+// Snapshot notify outbox/backpressure status. out must be non-NULL.
+void paddle_ble_notify_outbox_get_status(paddle_ble_notify_outbox_status_t *out);
+
+// Peek oldest queued notify without removing it. Returns 0 on success, -1 if empty/invalid.
+int paddle_ble_notify_outbox_peek(paddle_ble_notify_outbox_entry_t *out);
+
+// Pop oldest queued notify (non-blocking). Returns 0 on success, -1 if empty/invalid.
+int paddle_ble_notify_outbox_pop(paddle_ble_notify_outbox_entry_t *out);
+
+// ---------------------------------------------------------------------------
 // DRAFT: GATT characteristic read/notify handler stubs (non-blocking).
 // These are stack-agnostic placeholders for Phase 2 prep; they validate bounds,
 // never block, and never access flash/sensors directly.
@@ -72,6 +106,7 @@ typedef enum {
     PADDLE_BLE_GATT_STATUS_NO_MEM = -4,
     PADDLE_BLE_GATT_STATUS_BUSY = -5,
     PADDLE_BLE_GATT_STATUS_UNSUPPORTED = -6,
+    PADDLE_BLE_GATT_STATUS_QUEUE_FULL = -7, // DRAFT/TBD: notify outbox backpressure
 } paddle_ble_gatt_status_t;
 
 // Read handler stub: fills out with serialized characteristic value (DRAFT/TBD).

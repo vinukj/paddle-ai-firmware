@@ -21,14 +21,26 @@ typedef struct {
     bool initialized;
     bool advertising;
     bool connected;
-    uint16_t mtu;
+    uint16_t mtu; // negotiated ATT MTU; 0 unknown
     paddle_ble_error_t last_error;
     paddle_ble_device_info_t device_info;
     paddle_ble_session_index_t session_index;
     paddle_ble_transfer_status_t transfer_status;
 } paddle_ble_state_t;
 
+typedef struct {
+    paddle_ble_notify_outbox_entry_t entries[PADDLE_BLE_NOTIFY_OUTBOX_CAP];
+    uint16_t head;
+    uint16_t tail;
+    uint16_t count;
+    uint16_t enqueued_total;
+    uint16_t dequeued_total;
+    uint16_t dropped_backpressure;
+    uint16_t last_payload_len;
+} paddle_ble_notify_outbox_t;
+
 static paddle_ble_state_t g_ble;
+static paddle_ble_notify_outbox_t g_notify_outbox;
 
 // DRAFT/TBD: attached chunk-read source. Not owned; pointer must remain valid
 // while attached. Supports RAM and session_file-backed committed bytes.
@@ -59,6 +71,36 @@ static const paddle_ble_gatt_service_desc_t g_paddle_gatt_service = {
 };
 
 static bool g_gatt_service_initialized = false;
+
+static uint16_t clamp_u16(uint16_t v, uint16_t lo, uint16_t hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static uint16_t effective_att_mtu(void) {
+    // DRAFT/TBD: 0 means MTU unknown/not negotiated yet. In that state we use a
+    // permissive stub cap (PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX) to preserve
+    // existing draft behavior; once negotiated, clamp to ATT MTU bounds.
+    if (g_ble.mtu == 0u) return 0u;
+    return clamp_u16(g_ble.mtu, PADDLE_BLE_ATT_MTU_DEFAULT, PADDLE_BLE_ATT_MTU_MAX);
+}
+
+static void notify_outbox_reset(void) {
+    memset(&g_notify_outbox, 0, sizeof(g_notify_outbox));
+}
+
+static void notify_outbox_get_status_internal(paddle_ble_notify_outbox_status_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->depth = g_notify_outbox.count;
+    out->capacity = PADDLE_BLE_NOTIFY_OUTBOX_CAP;
+    out->enqueued_total = g_notify_outbox.enqueued_total;
+    out->dequeued_total = g_notify_outbox.dequeued_total;
+    out->dropped_backpressure = g_notify_outbox.dropped_backpressure;
+    out->last_payload_len = g_notify_outbox.last_payload_len;
+    out->backpressure = g_notify_outbox.count >= PADDLE_BLE_NOTIFY_OUTBOX_CAP;
+}
 
 static void set_default_device_info(paddle_ble_device_info_t *info) {
     if (!info) return;
@@ -114,8 +156,28 @@ int paddle_ble_gatt_poll(void) {
         return -1;
     }
 
-    // TODO(Phase 2): dispatch GATT events/notifications in bounded, non-blocking
-    // slices. Never block sensor acquisition or journal commits.
+    // DRAFT/TBD: bounded, non-blocking notify outbox pacing. Real stack will
+    // convert queued intents into ATT notifications/indications respecting MTU,
+    // CCCD, and connection event budgets. Never block sensor acquisition or
+    // journal commits.
+    const uint16_t max_drain_per_poll = 1u; // DRAFT/TBD pacing knob
+    uint16_t drained = 0u;
+    while (drained < max_drain_per_poll && g_notify_outbox.count > 0u) {
+        if (!g_ble.connected) {
+            // DRAFT/TBD: retain queued notifications while disconnected; real
+            // policy (drop/retain/expire) must be frozen in protocol/.
+            break;
+        }
+        // DRAFT/TBD placeholder: pop one queued item as "sent" to prove bounded
+        // non-blocking pacing. Real stack will handle ATT flow control/errors.
+        (void)paddle_ble_notify_outbox_pop(NULL);
+        drained++;
+    }
+
+    if (g_notify_outbox.count < PADDLE_BLE_NOTIFY_OUTBOX_CAP &&
+        g_ble.last_error == PADDLE_BLE_ERR_BACKPRESSURE) {
+        g_ble.last_error = PADDLE_BLE_ERR_NONE;
+    }
     return 0;
 }
 
@@ -152,13 +214,14 @@ int paddle_ble_init(void) {
     set_default_transfer_status(&g_ble.transfer_status);
     memset(&g_transfer_source, 0, sizeof(g_transfer_source));
     g_transfer_source.kind = PADDLE_BLE_TRANSFER_SOURCE_NONE;
+    notify_outbox_reset();
 
     // TODO(Phase 0 BLE spike): initialize selected BLE stack here. Keep init
     // deterministic and report failure without blocking forever.
     g_ble.initialized = true;
     g_ble.advertising = false;
     g_ble.connected = false;
-    g_ble.mtu = 0;
+    g_ble.mtu = 0; // DRAFT/TBD: unknown until ATT MTU exchange; effective default used for sizing.
     g_ble.last_error = PADDLE_BLE_ERR_NONE;
     g_gatt_service_initialized = false;
     (void)paddle_ble_gatt_service_init();
@@ -204,6 +267,77 @@ int paddle_ble_poll(void) {
     return 0;
 }
 
+void paddle_ble_gatt_set_negotiated_mtu(uint16_t mtu) {
+    // DRAFT/TBD: stack reports negotiated ATT MTU asynchronously; this hook keeps
+    // stub behavior deterministic for tests and Phase 2 integration.
+    if (mtu == 0u) {
+        g_ble.mtu = 0u;
+        return;
+    }
+    g_ble.mtu = clamp_u16(mtu, PADDLE_BLE_ATT_MTU_DEFAULT, PADDLE_BLE_ATT_MTU_MAX);
+}
+
+uint16_t paddle_ble_gatt_get_negotiated_mtu(void) {
+    return g_ble.mtu;
+}
+
+void paddle_ble_gatt_set_connected(bool connected) {
+    g_ble.connected = connected;
+}
+
+uint16_t paddle_ble_gatt_max_notify_payload(void) {
+    uint16_t max_payload = PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX;
+    uint16_t mtu = effective_att_mtu();
+    if (mtu >= PADDLE_BLE_ATT_MTU_DEFAULT) {
+        uint16_t mtu_payload = (mtu > PADDLE_BLE_ATT_NOTIFY_OVERHEAD)
+                                   ? (uint16_t)(mtu - PADDLE_BLE_ATT_NOTIFY_OVERHEAD)
+                                   : 0u;
+        if (mtu_payload < max_payload) max_payload = mtu_payload;
+    }
+    if (max_payload > PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX) {
+        max_payload = PADDLE_BLE_NOTIFY_OUTBOX_PAYLOAD_MAX;
+    }
+    return max_payload;
+}
+
+uint16_t paddle_ble_transfer_effective_chunk_size(uint16_t requested) {
+    uint16_t max_payload = paddle_ble_gatt_max_notify_payload();
+    uint16_t cap = PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES;
+    if (max_payload < cap) cap = max_payload;
+    if (cap == 0u) cap = 1u; // DRAFT/TBD: defensive floor; real stack should never hit.
+
+    uint16_t sz = requested;
+    if (sz == 0u) sz = cap;
+    if (sz > cap) sz = cap;
+    return sz;
+}
+
+void paddle_ble_notify_outbox_get_status(paddle_ble_notify_outbox_status_t *out) {
+    notify_outbox_get_status_internal(out);
+}
+
+int paddle_ble_notify_outbox_peek(paddle_ble_notify_outbox_entry_t *out) {
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (g_notify_outbox.count == 0u) return -1;
+    *out = g_notify_outbox.entries[g_notify_outbox.head];
+    return 0;
+}
+
+int paddle_ble_notify_outbox_pop(paddle_ble_notify_outbox_entry_t *out) {
+    if (g_notify_outbox.count == 0u) {
+        if (out) memset(out, 0, sizeof(*out));
+        return -1;
+    }
+    if (out) {
+        *out = g_notify_outbox.entries[g_notify_outbox.head];
+    }
+    g_notify_outbox.head = (uint16_t)((g_notify_outbox.head + 1u) % PADDLE_BLE_NOTIFY_OUTBOX_CAP);
+    g_notify_outbox.count--;
+    g_notify_outbox.dequeued_total++;
+    return 0;
+}
+
 void paddle_ble_get_status(paddle_ble_status_t *out) {
     if (!out) return;
     out->initialized = g_ble.initialized;
@@ -211,6 +345,7 @@ void paddle_ble_get_status(paddle_ble_status_t *out) {
     out->connected = g_ble.connected;
     out->mtu = g_ble.mtu;
     out->last_error = g_ble.last_error;
+    notify_outbox_get_status_internal(&out->notify_outbox);
 }
 
 void paddle_ble_get_device_info(paddle_ble_device_info_t *out) {
@@ -567,14 +702,38 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_notify(const char *char_uuid,
     if ((found->properties & PADDLE_BLE_GATT_PROP_NOTIFY) == 0) {
         return PADDLE_BLE_GATT_STATUS_NOT_PERMITTED;
     }
-    if (found->max_len > 0 && payload_len > (size_t)found->max_len) {
+
+    // DRAFT/TBD: MTU-aware bounds. Descriptor max_len is a draft cap; effective
+    // ATT notify payload is min(descriptor max, negotiated MTU-3, outbox slot max).
+    uint16_t max_payload = paddle_ble_gatt_max_notify_payload();
+    if (found->max_len > 0 && max_payload > found->max_len) {
+        max_payload = found->max_len;
+    }
+    if (payload_len > (size_t)max_payload) {
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
         return PADDLE_BLE_GATT_STATUS_NO_MEM;
     }
 
-    // DRAFT/TBD: record intent only. No radio I/O, no queue allocation, no blocking.
-    // TODO(Phase 2): check CCCD subscription, negotiated MTU, enqueue notification.
-    (void)payload;
-    (void)payload_len;
+    if (g_notify_outbox.count >= PADDLE_BLE_NOTIFY_OUTBOX_CAP) {
+        g_notify_outbox.dropped_backpressure++;
+        g_ble.last_error = PADDLE_BLE_ERR_BACKPRESSURE;
+        return PADDLE_BLE_GATT_STATUS_QUEUE_FULL;
+    }
+
+    // DRAFT/TBD: enqueue notify intent only. No radio I/O, no blocking.
+    // TODO(Phase 2): check CCCD subscription, stack notify buffer, retry pacing.
+    paddle_ble_notify_outbox_entry_t *e = &g_notify_outbox.entries[g_notify_outbox.tail];
+    memset(e, 0, sizeof(*e));
+    snprintf(e->char_uuid, sizeof(e->char_uuid), "%s", char_uuid);
+    e->payload_len = (uint16_t)payload_len;
+    if (payload_len > 0) {
+        memcpy(e->payload, payload, payload_len);
+    }
+    g_notify_outbox.tail = (uint16_t)((g_notify_outbox.tail + 1u) % PADDLE_BLE_NOTIFY_OUTBOX_CAP);
+    g_notify_outbox.count++;
+    g_notify_outbox.enqueued_total++;
+    g_notify_outbox.last_payload_len = (uint16_t)payload_len;
+    g_ble.last_error = PADDLE_BLE_ERR_NONE;
     return PADDLE_BLE_GATT_STATUS_OK;
 }
 
@@ -662,10 +821,8 @@ static uint16_t crc16_draft(const uint8_t *data, size_t len) {
 }
 
 static uint16_t clamp_chunk_size(uint16_t requested) {
-    uint16_t sz = requested;
-    if (sz == 0u) sz = PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES;
-    if (sz > PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES) sz = PADDLE_BLE_TRANSFER_MAX_CHUNK_BYTES;
-    return sz;
+    // DRAFT/TBD: MTU-aware chunk sizing per docs/paddle.md §6.
+    return paddle_ble_transfer_effective_chunk_size(requested);
 }
 
 static void fill_transfer_response(paddle_ble_transfer_control_response_t *rsp,
