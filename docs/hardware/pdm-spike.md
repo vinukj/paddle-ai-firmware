@@ -55,3 +55,13 @@ All scaling/normalization TBD; record as raw/normalized placeholders until valid
 - Flash: `pio run -e seeed_xiao_nrf52840_sense_pdm_spike -t upload`
 - Monitor: `pio device monitor -b 115200`
 - Expected serial fields: `PDM,ms,samples=...,callbacks=...,overruns=...,rms=...,peak=...` (no raw samples).
+
+## Hardware evidence (DRAFT, 2026-12-04)
+
+- Board: XIAO nRF52840 Sense (`seeed_xiao_nrf52840_sense_pdm_spike`) flashed over `/dev/cu.usbmodem2101`.
+- Serial capture (6s, 115200): feature-only output observed, no raw samples printed.
+  - Example lines: `PDM,7003,samples=7936,callbacks=31,overruns=0,rms=37.69,peak=75` ... `PDM,13003,samples=7936,callbacks=31,overruns=0,rms=63.07,peak=123`
+  - Observed window: ~500ms reporting, ~7936-8192 samples/window at 16kHz config, 0 overruns in captured window.
+- Result: **PASS (basic PDM feature-only probe)**. RMS/peak features produced; no raw audio stored/printed.
+- Not validated: calibration/noise floor, gain tuning, impact-vs-noise discrimination, coexistence with IMU sampling/journal/BLE, power impact, event-gated mic.
+- After capture, default IMU probe was reflashed to restore known state.
