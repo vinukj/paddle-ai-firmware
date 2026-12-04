@@ -18,6 +18,7 @@ Golden vectors are the shared cross-validation contract for protocol encoding/de
 | `candidate-event-v0-example.bin` + `.json` | Draft 64-byte candidate event example with known field values | All fields decode/encode round-trip; offsets/sizes correct; placeholder CRC matches (NOT protocol-final) | Draft example |
 | `session-header-v0-example.bin` + `.json` | Draft 128-byte session header example with placeholder scales/CRC | All fields decode/encode round-trip; offsets/sizes correct; placeholder CRC matches (NOT protocol-final) | Draft example |
 | `session-trailer-v0-example.bin` + `.json` | Draft 64-byte session trailer/checkpoint example with placeholder digest/CRC | All fields decode/encode round-trip; offsets/sizes correct; placeholder CRC/digest match (NOT protocol-final) | Draft example |
+| `session-file-v0-example.bin` + `.json` | Draft composed session-file example: header + 1 candidate event + checkpoint + trailer (framed) | Frame order/types/offsets, payload decode/encode round-trip, and placeholder frame/payload CRCs match; composes existing draft session_file APIs | Draft example (NOT protocol-final) |
 | `event_valid_v0.bin` + `.json` | Canonical validated 64-byte event record with frozen CRC params | All fields decode; final CRC matches; offsets/sizes correct | Planned (after CRC freeze) |
 | `event_audio_unavailable_v0.bin` | Audio fields reserved/sentinel, audio-unavailable flags set | Audio fields interpreted as unavailable; CRC matches | Planned |
 | `event_clipped_v0.bin` | Accel/gyro clipping flags set, peak values at configured limits | Quality flags decode; clipping visible | Planned |
@@ -51,12 +52,19 @@ Each vector should include:
 - `generate_v0_session_header_trailer.py` — documented draft encoder/decoder for the 128-byte session header and 64-byte session trailer/checkpoint records. Generates/validates `session-header-v0-example.*` and `session-trailer-v0-example.*`.
   - `python3 protocol/golden/generate_v0_session_header_trailer.py --write`
   - `python3 protocol/golden/generate_v0_session_header_trailer.py --check`
+- `generate_v0_session_file.py` — documented draft encoder for a composed framed session file (header + >=1 candidate event + checkpoint + trailer). Generates/validates `session-file-v0-example.*`. **DRAFT/TBD/NOT FINAL**.
+  - `python3 protocol/golden/generate_v0_session_file.py --write`
+  - `python3 protocol/golden/generate_v0_session_file.py --check`
 - `../tests/test_candidate_event_v0.py` — Python draft codec test harness (golden round-trip, corruption check, placeholder CRC marked non-final).
   - `python3 protocol/tests/test_candidate_event_v0.py`
 - `../tests/test_session_header_trailer_v0.py` — Python draft codec test harness for session header/trailer (golden round-trip, corruption checks, placeholder CRC/digest marked non-final).
   - `python3 protocol/tests/test_session_header_trailer_v0.py`
+- `../tests/test_session_file_v0.py` — Python draft parity harness for the composed session-file golden (framing, payload codec composition, corruption checks, DRAFT/TBD markers).
+  - `python3 protocol/tests/test_session_file_v0.py`
 - `../tests/test_candidate_event_v0.c` — simple C draft codec test harness (explicit LE encode/decode, golden check, placeholder CRC).
   - `cc -std=c11 -Wall -Wextra -Werror protocol/tests/test_candidate_event_v0.c -o /tmp/test_candidate_event_v0 && /tmp/test_candidate_event_v0`
+- `../../test/native/test_session_file_v0.c` — native C parity test that composes/verifies the session-file golden using `firmware/storage/session_file.*` + draft protocol codecs (DRAFT/TBD/NOT FINAL).
+  - `cc -std=c11 -Wall -Wextra -Werror -I. test/native/test_session_file_v0.c firmware/protocol/candidate_event_v0.c firmware/protocol/session_header_v0.c firmware/protocol/session_trailer_v0.c firmware/storage/session_file.c -o /tmp/test_session_file_v0_native && /tmp/test_session_file_v0_native`
 
 ## Dependencies before committing finalized vectors
 

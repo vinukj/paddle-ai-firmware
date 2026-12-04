@@ -1,0 +1,161 @@
+{
+  "description": "DRAFT example only - NOT a validated/frozen golden vector. Composed session file: header + 1 candidate event + checkpoint + trailer using draft framing and placeholder CRC/digest params. Do not treat as protocol-final.",
+  "schema_version": 0,
+  "record_type": "session_file",
+  "format_status": "DRAFT/TBD/NOT FINAL",
+  "bytes_hex": "010080000000000050445348000000006677302e302e302d6472616674000000010001001000d007c8000000100000001000000010000000100000001000000010000001000100010001010063616c2d64726166742d30303100000000000000007c291f940100000123456789abcdef0123456789abcdef01000000400000000100000014ae000044a08263020040000100000000000100000039300000a40178008c00a000e80338ff2c01a00f6400e0fc2c0178005a008403c8002c01c2010a00fbff14000000000000800000000000004b997a9897f5030012000100000000000100000002000000f60000000000000023267180040040000100000050445354000000010123456789abcdef0123456789abcdef01000000010000000100000042010000709d730a00000000000000000000000000000000572e00009bf72cbb",
+  "total_size_bytes": 322,
+  "frames": [
+    {
+      "index": 0,
+      "type": "SESSION_HEADER",
+      "frame_type_id": 1,
+      "offset": 0,
+      "frame_size": 140,
+      "seq_or_id": 0,
+      "payload_size": 128,
+      "payload_record_type": "session_header_v0",
+      "fields": {
+        "header_magic": "PDSH",
+        "header_version": 0,
+        "schema_version": 0,
+        "protocol_version": 0,
+        "firmware_version": "fw0.0.0-draft",
+        "feature_algo_version": 1,
+        "sensor_profile_id": 1,
+        "imu_accel_range_g": 16,
+        "imu_gyro_range_dps": 2000,
+        "imu_odr_hz": 200,
+        "accel_scale_q16": 1048576,
+        "gyro_scale_q16": 1048576,
+        "accel_rms_scale_q16": 1048576,
+        "gyro_rms_scale_q16": 1048576,
+        "jerk_scale_q16": 1048576,
+        "attitude_delta_scale_q16": 1048576,
+        "audio_env_scale_q8": 256,
+        "audio_transient_scale_q8": 256,
+        "audio_ringdown_scale_q8": 256,
+        "audio_noise_scale_q8": 256,
+        "axis_map_id": 1,
+        "calibration_id": "cal-draft-001",
+        "sport_selected": 0,
+        "reserved0_hex": "000000",
+        "session_start_unix_ms": 1735689600000,
+        "device_session_uuid": "01234567-89ab-cdef-0123-456789abcdef",
+        "event_count": 1,
+        "record_size_bytes": 64,
+        "supported_flags_mask": 0,
+        "session_status": 1,
+        "reserved1_hex": "000000",
+        "header_crc16": 44564,
+        "reserved2_hex": "0000"
+      }
+    },
+    {
+      "index": 1,
+      "type": "EVENT_RECORD",
+      "frame_type_id": 2,
+      "offset": 140,
+      "frame_size": 76,
+      "seq_or_id": 1,
+      "payload_size": 64,
+      "payload_record_type": "candidate_event_v0",
+      "fields": {
+        "schema_version": 0,
+        "event_flags": 0,
+        "event_sequence": 1,
+        "event_start_ms": 12345,
+        "total_event_duration_ms": 420,
+        "preparation_duration_ms": 120,
+        "forward_phase_duration_ms": 140,
+        "follow_through_duration_ms": 160,
+        "peak_gyro_xyz_raw": [
+          1000,
+          -200,
+          300
+        ],
+        "peak_accel_xyz_raw": [
+          4000,
+          100,
+          -800
+        ],
+        "gyro_rms_xyz_raw": [
+          300,
+          120,
+          90
+        ],
+        "accel_rms_xyz_raw": [
+          900,
+          200,
+          300
+        ],
+        "peak_jerk_proxy_raw": 450,
+        "attitude_delta_xyz_raw": [
+          10,
+          -5,
+          20
+        ],
+        "audio_envelope_peak_raw": 0,
+        "audio_transient_band_energy_raw": 0,
+        "audio_imu_transient_offset_ms": -32768,
+        "post_transient_ringdown_raw": 0,
+        "pre_event_noise_energy_raw": 0,
+        "quality_flags": 0,
+        "crc16": 39243
+      }
+    },
+    {
+      "index": 2,
+      "type": "CHECKPOINT",
+      "frame_type_id": 3,
+      "offset": 216,
+      "frame_size": 30,
+      "seq_or_id": 1,
+      "payload_size": 18,
+      "payload_record_type": "session_checkpoint_v0",
+      "fields": {
+        "checkpoint_version": 0,
+        "flags": 0,
+        "committed_event_count": 1,
+        "next_sequence": 2,
+        "committed_write_pos": 246,
+        "session_digest_partial": 0
+      }
+    },
+    {
+      "index": 3,
+      "type": "SESSION_TRAILER",
+      "frame_type_id": 4,
+      "offset": 246,
+      "frame_size": 76,
+      "seq_or_id": 1,
+      "payload_size": 64,
+      "payload_record_type": "session_trailer_v0",
+      "fields": {
+        "trailer_magic": "PDST",
+        "trailer_version": 0,
+        "schema_version": 0,
+        "session_status": 1,
+        "device_session_uuid": "01234567-89ab-cdef-0123-456789abcdef",
+        "final_event_count": 1,
+        "first_event_seq": 1,
+        "last_event_seq": 1,
+        "session_bytes": 322,
+        "session_crc32_placeholder": 175349104,
+        "checkpoint_index": 0,
+        "checkpoint_offset": 0,
+        "flags": 0,
+        "reserved0_hex": "0000",
+        "reserved1_hex": "00000000",
+        "trailer_crc16": 11863,
+        "reserved2_hex": "0000"
+      }
+    }
+  ],
+  "notes": [
+    "DRAFT/TBD/NOT FINAL: framing, CRC params, digest coverage, and checkpoint semantics are placeholders.",
+    "Frame CRC/payload CRC use placeholder CRC-16/CCITT-FALSE, NOT protocol-final.",
+    "Session trailer digest uses placeholder CRC-32/ISO-HDLC over draft example coverage, NOT protocol-final.",
+    "Composes existing draft codecs/session_file framing; regenerate after any format/CRC freeze."
+  ]
+}
