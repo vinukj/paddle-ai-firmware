@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/presentation/screens/debug_ble_sync_demo_screen.dart';
@@ -24,6 +26,10 @@ void main() {
         findsOneWidget,
       );
 
+      await tester.ensureVisible(
+        find.byKey(const Key('run-debug-ble-sync-demo')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('run-debug-ble-sync-demo')));
       await tester.pump();
       await tester.pumpAndSettle();
@@ -183,6 +189,91 @@ void main() {
             )
             .data,
         '  next sequence: 2',
+      );
+    });
+
+    testWidgets(
+        'runs demo with file-backed SyncArtifactRepository and proves persistence across repo instances',
+        (tester) async {
+      final tempDir =
+          Directory.systemTemp.createTempSync('debug_ble_sync_demo_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DebugBleSyncDemoScreen(
+            useFileBackedArtifactRepo: true,
+            fileBackedArtifactRepoDir: tempDir,
+          ),
+        ),
+      );
+
+      // Toggle should reflect constructor param.
+      final switchFinder =
+          find.byKey(const Key('debug-demo-use-file-backed-repo'));
+      expect(switchFinder, findsOneWidget);
+      expect(tester.widget<SwitchListTile>(switchFinder).value, isTrue);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('run-debug-ble-sync-demo')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('run-debug-ble-sync-demo')));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('debug-demo-error')), findsNothing);
+      expect(find.text('Final state: synced'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debug-demo-file-backed-repo-used')))
+            .data,
+        'File-backed repo used: yes',
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('debug-demo-persistence-verified')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('debug-demo-persistence-verified')))
+            .data,
+        'Persistence verified (2nd repo instance): yes',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-reloaded-artifact-bytes')),
+            )
+            .data,
+        'Reloaded artifact bytes (2nd instance): 322',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('debug-demo-file-backed-repo-dir')),
+            )
+            .data,
+        'File-backed repo dir: ${tempDir.path}',
+      );
+
+      // Sanity: the file-backed repo actually wrote files in temp dir.
+      final files = tempDir.listSync().whereType<File>().toList();
+      expect(
+        files.any((f) => f.path.endsWith('.json')),
+        isTrue,
+        reason: 'Expected artifact metadata json in temp dir',
+      );
+      expect(
+        files.any((f) => f.path.endsWith('.bin')),
+        isTrue,
+        reason: 'Expected artifact bytes bin in temp dir',
       );
     });
 

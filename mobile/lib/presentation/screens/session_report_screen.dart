@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../../analysis/session_report.dart';
@@ -5,6 +7,7 @@ import '../../analysis/session_report_builder.dart';
 import '../../domain/entities/session_metric.dart';
 import '../../domain/repositories/session_repository.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
+import '../../protocol/session_file_v0.dart';
 
 /// Session report skeleton (§7, M3).
 ///
@@ -90,6 +93,12 @@ class _ReportBody extends StatelessWidget {
         _SessionSummaryCard(report: report),
         const SizedBox(height: 12),
         _RawSyncArtifactCard(report: report),
+        if (report.rawSyncArtifact?.rawBytes != null) ...[
+          const SizedBox(height: 12),
+          _ParsedSessionFileSummaryCard(
+            rawBytes: report.rawSyncArtifact!.rawBytes!,
+          ),
+        ],
         const SizedBox(height: 12),
         _DeterministicCountsCard(report: report),
         const SizedBox(height: 12),
@@ -343,6 +352,134 @@ class _CaveatsCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+String _formatDraftSessionUuid(List<int> bytes) {
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+      '${hex.substring(12, 16)}-${hex.substring(16, 20)}-'
+      '${hex.substring(20, 32)}';
+}
+
+class _ParsedSessionFileSummaryCard extends StatelessWidget {
+  const _ParsedSessionFileSummaryCard({required this.rawBytes});
+
+  final Uint8List rawBytes;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    String? parseError;
+    SessionFileV0Draft? parsed;
+    try {
+      parsed = SessionFileV0Draft.parse(rawBytes, verifyCrc16Placeholder: false);
+    } catch (e) {
+      parseError = '$e';
+    }
+    final parsedFile = parsed;
+
+    final header = parsedFile?.header;
+    final trailer = parsedFile?.trailer;
+    final sessionUuidBytes =
+        header?.deviceSessionUuid ?? trailer?.deviceSessionUuid;
+    final sessionUuid =
+        sessionUuidBytes == null ? null : _formatDraftSessionUuid(sessionUuidBytes);
+
+    String yn(bool? value) {
+      if (value == null) return 'n/a';
+      return value ? 'yes' : 'no';
+    }
+
+    String statusText(int? value) => value?.toString() ?? 'n/a';
+
+    final frameFlags = parsedFile?.frames
+            .map((f) => f.payloadCrc16PlaceholderValid)
+            .toList(growable: false) ??
+        const <bool>[];
+    final frameFlagsText = frameFlags.isEmpty
+        ? 'n/a'
+        : frameFlags.map((v) => v ? 'valid' : 'invalid').join(', ');
+    final allFramePayloadCrcValid =
+        frameFlags.isEmpty ? null : frameFlags.every((v) => v);
+
+    return Card(
+      key: const Key('parsed-session-file-summary-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Parsed session-file summary (from raw sync artifact)',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'DRAFT/TBD/NOT FINAL — parsed via SessionFileV0Draft from committed raw artifact bytes. No ML claims.',
+              key: const Key('parsed-session-file-summary-label'),
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 8),
+            if (parseError != null)
+              Text(
+                'Parse error: $parseError',
+                key: const Key('parsed-session-file-parse-error'),
+              )
+            else if (parsedFile != null) ...[
+              _row('Session UUID', sessionUuid ?? 'n/a',
+                  key: const Key('parsed-session-file-session-uuid')),
+              _row('Parsed event count', '${parsedFile.events.length}',
+                  key: const Key('parsed-session-file-event-count')),
+              _row('Header event count', header?.eventCount.toString() ?? 'n/a',
+                  key: const Key('parsed-session-file-header-event-count')),
+              _row(
+                'Trailer final event count',
+                trailer?.finalEventCount.toString() ?? 'n/a',
+                key: const Key('parsed-session-file-trailer-event-count'),
+              ),
+              _row('Header session status', statusText(header?.sessionStatus),
+                  key: const Key('parsed-session-file-header-status')),
+              _row('Trailer session status', statusText(trailer?.sessionStatus),
+                  key: const Key('parsed-session-file-trailer-status')),
+              _row(
+                'Header CRC placeholder valid',
+                yn(header?.crc16PlaceholderValid),
+                key: const Key('parsed-session-file-header-crc-valid'),
+              ),
+              _row(
+                'Trailer CRC placeholder valid',
+                yn(trailer?.crc16PlaceholderValid),
+                key: const Key('parsed-session-file-trailer-crc-valid'),
+              ),
+              _row(
+                'Frame payload CRC placeholder flags',
+                frameFlagsText,
+                key: const Key('parsed-session-file-frame-payload-crc-flags'),
+              ),
+              _row(
+                'All frame payload CRCs valid',
+                yn(allFramePayloadCrcValid),
+                key:
+                    const Key('parsed-session-file-all-frame-payload-crc-valid'),
+              ),
+              _row(
+                'Checkpoint count',
+                '${parsedFile.checkpoints.length}',
+                key: const Key('parsed-session-file-checkpoint-count'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(String label, String value, {Key? key}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Text('$label: $value', key: key),
     );
   }
 }

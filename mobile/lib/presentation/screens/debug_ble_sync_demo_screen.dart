@@ -1,9 +1,11 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../../data/repositories/in_memory_session_repository.dart';
 import '../../data/repositories/in_memory_sync_artifact_repository.dart';
+import '../../data/repositories/local_sync_artifact_repository.dart';
 import '../../domain/entities/session.dart';
 import '../../protocol/session_file_v0.dart';
 import '../../sync/ble_gatt_client.dart';
@@ -184,6 +186,10 @@ class DebugBleSyncDemoResult {
     required this.transferControlOps,
     required this.chunkCount,
     required this.parsedSessionSummary,
+    this.fileBackedRepoUsed = false,
+    this.fileBackedRepoDir,
+    this.persistenceVerifiedAcrossInstances = false,
+    this.reloadedArtifactByteLength,
   });
 
   final SyncState finalState;
@@ -193,6 +199,20 @@ class DebugBleSyncDemoResult {
   final List<BleGattTransferOp> transferControlOps;
   final int chunkCount;
   final DebugBleSyncParsedSessionSummary parsedSessionSummary;
+
+  /// DEBUG/DEMO: true when LocalSyncArtifactRepository (file-backed, temp dir)
+  /// was used instead of in-memory repo.
+  final bool fileBackedRepoUsed;
+
+  /// DEBUG/DEMO: temp dir used for file-backed repo, if any.
+  final String? fileBackedRepoDir;
+
+  /// DEBUG/DEMO: true when a fresh repo instance read back the committed
+  /// artifact from the same temp dir (persistence proof).
+  final bool persistenceVerifiedAcrossInstances;
+
+  /// DEBUG/DEMO: byte length read by the second repo instance, if checked.
+  final int? reloadedArtifactByteLength;
 }
 
 /// DEBUG/DEMO screen: exercises FakeBleGattClient + BleGattTransportAdapter +
@@ -206,12 +226,22 @@ class DebugBleSyncDemoScreen extends StatefulWidget {
     this.sessionUuid = kSessionFileV0ExampleSessionUuid,
     this.deviceId = 'debug-device-001',
     this.chunkSize = 64,
+    this.useFileBackedArtifactRepo = false,
+    this.fileBackedArtifactRepoDir,
   });
 
   final Uint8List? artifactBytes;
   final String sessionUuid;
   final String deviceId;
   final int chunkSize;
+
+  /// DEBUG/DEMO: when true, uses LocalSyncArtifactRepository in a temp dir and
+  /// proves persistence by reading back with a fresh repo instance.
+  final bool useFileBackedArtifactRepo;
+
+  /// DEBUG/DEMO: optional temp/base dir for file-backed repo. When omitted and
+  /// [useFileBackedArtifactRepo] is true, a system temp dir is created.
+  final Directory? fileBackedArtifactRepoDir;
 
   @override
   State<DebugBleSyncDemoScreen> createState() =>
@@ -222,6 +252,13 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
   bool _running = false;
   String? _error;
   DebugBleSyncDemoResult? _result;
+  late bool _useFileBackedRepo;
+
+  @override
+  void initState() {
+    super.initState();
+    _useFileBackedRepo = widget.useFileBackedArtifactRepo;
+  }
 
   Future<void> _runDemo() async {
     setState(() {
@@ -230,6 +267,7 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
       _result = null;
     });
 
+    Directory? fileBackedRepoDir;
     try {
       final artifact = widget.artifactBytes ?? sessionFileV0ExampleBytes();
       final gatt = FakeBleGattClient(deviceId: widget.deviceId);
@@ -241,7 +279,14 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
 
       final transport = BleGattTransportAdapter(gattClient: gatt);
       final sessionRepo = InMemorySessionRepository();
-      final artifactRepo = InMemorySyncArtifactRepository();
+      final useFileBackedRepo = _useFileBackedRepo;
+      if (useFileBackedRepo) {
+        fileBackedRepoDir = widget.fileBackedArtifactRepoDir ??
+            Directory.systemTemp.createTempSync('debug_ble_sync_demo_artifacts_');
+      }
+      final artifactRepo = useFileBackedRepo
+          ? LocalSyncArtifactRepository(baseDir: fileBackedRepoDir!)
+          : InMemorySyncArtifactRepository();
       final orchestrator = SessionSyncOrchestrator(
         deviceId: widget.deviceId,
         transport: transport,
@@ -283,6 +328,21 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
           await artifactRepo.getArtifact(widget.sessionUuid);
       final events =
           await sessionRepo.listCandidateEvents(widget.sessionUuid);
+
+      // DEBUG/DEMO persistence proof: read back with a fresh repo instance.
+      var persistenceVerifiedAcrossInstances = false;
+      int? reloadedArtifactByteLength;
+      if (useFileBackedRepo && fileBackedRepoDir != null) {
+        final repo2 = LocalSyncArtifactRepository(baseDir: fileBackedRepoDir);
+        final reloaded = await repo2.getArtifact(widget.sessionUuid);
+        reloadedArtifactByteLength = reloaded?.byteLength;
+        persistenceVerifiedAcrossInstances = reloaded != null &&
+            reloaded.byteLength == storedArtifact?.byteLength &&
+            reloaded.committedAt != null &&
+            reloaded.rawBytes != null &&
+            reloaded.rawBytes!.length == storedArtifact?.rawBytes?.length;
+      }
+
       final artifactForParse = storedArtifact?.rawBytes ?? artifact;
       final parsedSummary = parseDebugBleSyncSessionSummary(artifactForParse);
 
@@ -298,6 +358,11 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
               .toList(growable: false),
           chunkCount: totalChunks,
           parsedSessionSummary: parsedSummary,
+          fileBackedRepoUsed: useFileBackedRepo,
+          fileBackedRepoDir: fileBackedRepoDir?.path,
+          persistenceVerifiedAcrossInstances:
+              persistenceVerifiedAcrossInstances,
+          reloadedArtifactByteLength: reloadedArtifactByteLength,
         );
         _running = false;
         if (committed == null) {
@@ -361,6 +426,25 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          Card(
+            child: SwitchListTile(
+              key: const Key('debug-demo-use-file-backed-repo'),
+              title: const Text('Use file-backed SyncArtifactRepository (temp dir)'),
+              subtitle: const Text(
+                'DEBUG/DEMO: persists artifact to temp dir and reads it back with '
+                'a fresh repo instance to prove persistence.',
+              ),
+              value: _useFileBackedRepo,
+              onChanged: _running
+                  ? null
+                  : (value) {
+                      setState(() {
+                        _useFileBackedRepo = value;
+                      });
+                    },
+            ),
+          ),
+          const SizedBox(height: 12),
           FilledButton.icon(
             key: const Key('run-debug-ble-sync-demo'),
             onPressed: _running ? null : _runDemo,
@@ -410,6 +494,28 @@ class _DebugBleSyncDemoScreenState extends State<DebugBleSyncDemoScreen> {
                       result.artifactCommitted ? 'yes' : 'no',
                       key: const Key('debug-demo-artifact-committed'),
                     ),
+                    _kv(
+                      'File-backed repo used',
+                      result.fileBackedRepoUsed ? 'yes' : 'no',
+                      key: const Key('debug-demo-file-backed-repo-used'),
+                    ),
+                    if (result.fileBackedRepoUsed) ...[
+                      _kv(
+                        'Persistence verified (2nd repo instance)',
+                        result.persistenceVerifiedAcrossInstances ? 'yes' : 'no',
+                        key: const Key('debug-demo-persistence-verified'),
+                      ),
+                      _kv(
+                        'Reloaded artifact bytes (2nd instance)',
+                        result.reloadedArtifactByteLength?.toString() ?? 'n/a',
+                        key: const Key('debug-demo-reloaded-artifact-bytes'),
+                      ),
+                      _kv(
+                        'File-backed repo dir',
+                        result.fileBackedRepoDir ?? 'n/a',
+                        key: const Key('debug-demo-file-backed-repo-dir'),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Text('GATT transfer ops',
                         style: theme.textTheme.titleSmall),

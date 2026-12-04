@@ -3,10 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:paddle_mobile/data/repositories/in_memory_session_repository.dart';
+import 'package:paddle_mobile/data/repositories/in_memory_sync_artifact_repository.dart';
 import 'package:paddle_mobile/domain/entities/candidate_event.dart';
 import 'package:paddle_mobile/domain/entities/raw_sync_artifact.dart';
 import 'package:paddle_mobile/domain/entities/session.dart';
 import 'package:paddle_mobile/domain/repositories/sync_artifact_repository.dart';
+import 'package:paddle_mobile/presentation/screens/debug_ble_sync_demo_screen.dart';
 import 'package:paddle_mobile/presentation/screens/session_report_screen.dart';
 
 Session _session(String uuid) {
@@ -141,6 +143,145 @@ void main() {
       expect(find.text('Session Report'), findsOneWidget);
       expect(find.textContaining('Artifact status: not found'), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
+    });
+
+    testWidgets('shows parsed session-file summary when raw sync artifact is available',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(_session('s1'));
+      await repo.saveCandidateEvents(<CandidateEvent>[_event(1)]);
+
+      final bytes = sessionFileV0ExampleBytes();
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's1',
+          pathOrBlobRef: 'debug/s1.bin',
+          byteLength: bytes.length,
+          contentDigest: 'draft-golden-session-file-v0',
+          committedAt: DateTime.utc(2026, 1, 1),
+          rawBytes: bytes,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionReportScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('raw-sync-artifact-card')), findsOneWidget);
+      expect(find.textContaining('Artifact status: present'), findsOneWidget);
+
+      await tester.dragUntilVisible(
+        find.byKey(const Key('parsed-session-file-summary-card')),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('parsed-session-file-summary-card')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('parsed-session-file-summary-label')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('DRAFT/TBD/NOT FINAL'),
+        findsWidgets,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('parsed-session-file-session-uuid')),
+            )
+            .data,
+        'Session UUID: $kSessionFileV0ExampleSessionUuid',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('parsed-session-file-event-count')))
+            .data,
+        'Parsed event count: 1',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('parsed-session-file-header-event-count')),
+            )
+            .data,
+        'Header event count: 1',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('parsed-session-file-trailer-event-count')),
+            )
+            .data,
+        'Trailer final event count: 1',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const Key('parsed-session-file-checkpoint-count')),
+            )
+            .data,
+        'Checkpoint count: 1',
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(
+                const Key('parsed-session-file-all-frame-payload-crc-valid'),
+              ),
+            )
+            .data,
+        'All frame payload CRCs valid: yes',
+      );
+    });
+
+    testWidgets(
+        'does not show parsed session-file summary when raw artifact has no bytes',
+        (tester) async {
+      final repo = InMemorySessionRepository();
+      final artifactRepo = InMemorySyncArtifactRepository();
+      await repo.saveCommittedSession(_session('s1'));
+      await repo.saveCandidateEvents(<CandidateEvent>[_event(1)]);
+
+      await artifactRepo.saveArtifact(
+        RawSyncArtifact(
+          sessionUuid: 's1',
+          pathOrBlobRef: 'debug/s1.bin',
+          byteLength: 322,
+          contentDigest: 'digest',
+          committedAt: DateTime.utc(2026, 1, 1),
+          rawBytes: null,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SessionReportScreen(
+            sessionUuid: 's1',
+            sessionRepository: repo,
+            syncArtifactRepository: artifactRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Artifact status: present'), findsOneWidget);
+      expect(
+        find.byKey(const Key('parsed-session-file-summary-card')),
+        findsNothing,
+      );
     });
   });
 }

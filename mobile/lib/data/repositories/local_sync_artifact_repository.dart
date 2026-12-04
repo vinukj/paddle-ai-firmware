@@ -27,7 +27,7 @@ class LocalSyncArtifactRepository implements SyncArtifactRepository {
     }
     final binFile = _binFile(artifact.sessionUuid);
     final rawBytes = artifact.rawBytes ?? Uint8List(0);
-    await binFile.writeAsBytes(rawBytes, flush: true);
+    binFile.writeAsBytesSync(rawBytes, flush: true);
 
     final meta = <String, Object?>{
       'sessionUuid': artifact.sessionUuid,
@@ -48,7 +48,7 @@ class LocalSyncArtifactRepository implements SyncArtifactRepository {
       }
       meta['verifiedChunkData'] = verifiedChunkData;
     }
-    await _metaFile(artifact.sessionUuid).writeAsString(
+    _metaFile(artifact.sessionUuid).writeAsStringSync(
       jsonEncode(meta),
       flush: true,
     );
@@ -58,14 +58,14 @@ class LocalSyncArtifactRepository implements SyncArtifactRepository {
   Future<RawSyncArtifact?> getArtifact(String sessionUuid) async {
     final metaFile = _metaFile(sessionUuid);
     if (!metaFile.existsSync()) return null;
-    final decoded = jsonDecode(await metaFile.readAsString());
+    final decoded = jsonDecode(metaFile.readAsStringSync());
     if (decoded is! Map<String, dynamic>) {
       throw StateError('Invalid artifact metadata for $sessionUuid');
     }
 
     final binFile = _binFile(sessionUuid);
     final rawBytes =
-        binFile.existsSync() ? await binFile.readAsBytes() : Uint8List(0);
+        binFile.existsSync() ? binFile.readAsBytesSync() : Uint8List(0);
 
     final chunkDataRaw = decoded['verifiedChunkData'];
     Map<int, Uint8List>? verifiedChunkData;
@@ -115,7 +115,7 @@ class LocalSyncArtifactRepository implements SyncArtifactRepository {
   Future<void> deleteArtifact(String sessionUuid) async {
     final metaFile = _metaFile(sessionUuid);
     final binFile = _binFile(sessionUuid);
-    if (metaFile.existsSync()) await metaFile.delete();
-    if (binFile.existsSync()) await binFile.delete();
+    if (metaFile.existsSync()) metaFile.deleteSync();
+    if (binFile.existsSync()) binFile.deleteSync();
   }
 }
