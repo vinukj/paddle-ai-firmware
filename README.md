@@ -129,6 +129,21 @@ If the board is already running a compatible UF2/serial bootloader, PlatformIO u
 From VS Code:
 - PlatformIO → `Project Tasks` → `seeed_xiao_nrf52840_sense` → `General` → `Upload`
 
+**Firmware envs (DRAFT):**
+
+```bash
+# Default IMU probe
+pio run -e seeed_xiao_nrf52840_sense -t upload
+
+# PDM feature-only spike (no raw audio storage/print)
+pio run -e seeed_xiao_nrf52840_sense_pdm_spike -t upload
+
+# QSPI read-only probe (no erase/write; debug scaffold)
+pio run -e seeed_xiao_nrf52840_sense_qspi_spike_adafruit -t upload
+```
+
+After a spike, reflash the default `seeed_xiao_nrf52840_sense` env.
+
 Or from terminal:
 
 ```bash
