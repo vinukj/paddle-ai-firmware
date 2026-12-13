@@ -37,6 +37,11 @@ class DashboardScreen extends StatefulWidget {
   State<DashboardScreen> createState() => _DashboardScreenState();
 }
 
+class PaddleSessionSettings {
+  static bool requireImuAndSound = true;
+  static int sessionDurationMinutes = 120;
+}
+
 class _DashboardScreenState extends State<DashboardScreen> {
   static const String targetName = 'PaddleLive';
   static final Guid serviceUuid = Guid('00000001-5044-4c45-8000-000000000000');
@@ -58,7 +63,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _busy = false;
   bool _deviceSessionActive = false;
   String _phase = 'Ready';
-  int _sessionDurationMinutes = 120; // default 2 hrs
+  int get _sessionDurationMinutes => PaddleSessionSettings.sessionDurationMinutes;
   int _packets = 0;
   DateTime? _lastPacketAt;
 
@@ -85,7 +90,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   static const int _gyroThresholdMdps = 250000; // DRAFT/TBD
   static const int _minSamplesAbove = 2;
   static const int _cooldownSamples = 25; // ~0.5s at 50Hz
-  bool _requireImuAndSound = true; // setting: default true
+  bool get _requireImuAndSound => PaddleSessionSettings.requireImuAndSound;
 
   final List<double> _accelMagHistory = <double>[];
   final List<double> _gyroMagHistory = <double>[];
@@ -171,7 +176,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return;
     }
     if (remoteIds.isEmpty) {
-      setState(() { _phase = 'No session data found on device.'; });
+      setState(() { _phase = 'No session data found on device. Start a device session first (and reflash latest firmware).'; });
       return;
     }
     for (final sid in remoteIds) {
@@ -785,16 +790,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             _emptyState(
               icon: Icons.sports_tennis,
               title: 'No sessions yet',
-              body: 'Connect your paddle, start a live capture, and stop to save a real session. Your summary will appear here.',
+              body: 'Connect your paddle and tap Connect & Start Session. After play, tap Connect & Sync to pull real session data.',
             )
           else
             _lastSessionCard(_lastSession!, _lastMetrics),
-          const SizedBox(height: 16),
-          const ApexSectionLabel('Live signal (real)'),
-          const SizedBox(height: 8),
-          _liveSignalCard(),
-          const SizedBox(height: 16),
-          _rawImuCard(),
           if (_lastError.isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(_lastError, style: const TextStyle(color: Colors.redAccent)),
@@ -828,8 +827,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 4),
           Text(
             connected
-                ? 'Device: ${_device?.platformName ?? targetName} • packets $_packets'
-                : 'Target: $targetName. Connect to stream real IMU/mic data.',
+                ? 'Device: ${_device?.platformName ?? targetName}'
+                : 'Target: $targetName. Tap connect to start a session.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
@@ -869,20 +868,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             Expanded(child: Text(_phase, style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis, maxLines: 2)),
           ],
         ),
-        const SizedBox(height: 4),
-        Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          const Text('IMU+Sound', style: TextStyle(fontSize: 12)),
-          SizedBox(height: 28, child: FittedBox(child: Switch(key: const Key('dashboard-imu-sound-switch'), value: _requireImuAndSound, onChanged: (v) => setState(() => _requireImuAndSound = v)))),
-          const SizedBox(width: 8),
-          const Text('Duration', style: TextStyle(fontSize: 12)),
-          DropdownButton<int>(
-            key: const Key('dashboard-session-duration'),
-            value: _sessionDurationMinutes,
-            isDense: true,
-            items: const [30,60,90,120,150,180].map((m) => DropdownMenuItem(value: m, child: Text('${m}m'))).toList(),
-            onChanged: (v) { if (v != null) setState(() => _sessionDurationMinutes = v); },
-          ),
-        ]),
       ],
     );
   }
@@ -919,10 +904,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         spacing: 12,
         runSpacing: 12,
         children: [
-          _metricTile(width: w, label: 'HITS', value: '$hits', hint: 'candidates (DRAFT)', color: ApexTheme.accentSecondary),
-          _metricTile(width: w, label: 'SPEED', value: eventsPerMin.toStringAsFixed(1), hint: 'events/min', color: ApexTheme.accentPrimary),
-          _metricTile(width: w, label: 'MOMENTUM', value: intensity.toStringAsFixed(2), hint: 'intensity proxy', color: const Color(0xFFFF7A45)),
-          _metricTile(width: w, label: 'PERFORMANCE', value: m.avgPeakAccelMg.toStringAsFixed(0), hint: 'avg peak accel (mg)', color: const Color(0xFF7DD3FC)),
+          _metricTile(width: w, label: 'HITS', value: '$hits', hint: 'candidates (DRAFT)', color: ApexTheme.accentSecondary, isLive: _device != null && _dataChar != null),
+          _metricTile(width: w, label: 'SPEED', value: eventsPerMin.toStringAsFixed(1), hint: 'events/min', color: ApexTheme.accentPrimary, isLive: _device != null && _dataChar != null),
+          _metricTile(width: w, label: 'MOMENTUM', value: intensity.toStringAsFixed(2), hint: 'intensity proxy', color: const Color(0xFFFF7A45), isLive: _device != null && _dataChar != null),
+          _metricTile(width: w, label: 'PERFORMANCE', value: m.avgPeakAccelMg.toStringAsFixed(0), hint: 'avg peak accel (mg)', color: const Color(0xFF7DD3FC), isLive: _device != null && _dataChar != null),
         ],
       );
     });
@@ -975,10 +960,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 spacing: 12,
                 runSpacing: 12,
                 children: [
-                  _metricTile(width: w, label: 'HITS', value: '${m.candidateCount}', hint: 'candidates', color: ApexTheme.accentSecondary),
-                  _metricTile(width: w, label: 'SPEED', value: m.eventsPerMinute.toStringAsFixed(1), hint: 'events/min', color: ApexTheme.accentPrimary),
-                  _metricTile(width: w, label: 'MOMENTUM', value: m.avgIntensityProxy.toStringAsFixed(2), hint: 'avg intensity proxy', color: const Color(0xFFFF7A45)),
-                  _metricTile(width: w, label: 'PERFORMANCE', value: m.maxPeakAccelMg.toStringAsFixed(0), hint: 'max peak accel (mg)', color: const Color(0xFF7DD3FC)),
+                  _metricTile(width: w, label: 'HITS', value: '${m.candidateCount}', hint: 'candidates', color: ApexTheme.accentSecondary, isLive: false),
+                  _metricTile(width: w, label: 'SPEED', value: m.eventsPerMinute.toStringAsFixed(1), hint: 'events/min', color: ApexTheme.accentPrimary, isLive: false),
+                  _metricTile(width: w, label: 'MOMENTUM', value: m.avgIntensityProxy.toStringAsFixed(2), hint: 'avg intensity proxy', color: const Color(0xFFFF7A45), isLive: false),
+                  _metricTile(width: w, label: 'PERFORMANCE', value: m.maxPeakAccelMg.toStringAsFixed(0), hint: 'max peak accel (mg)', color: const Color(0xFF7DD3FC), isLive: false),
                 ],
               );
             }),
@@ -1080,7 +1065,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  Widget _metricTile({required double width, required String label, required String value, required String hint, required Color color}) {
+  Widget _metricTile({required double width, required String label, required String value, required String hint, required Color color, bool? isLive}) {
     return Container(
       width: width.clamp(140, 260),
       padding: const EdgeInsets.all(14),
@@ -1090,7 +1075,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
         border: Border.all(color: color.withValues(alpha: 0.25)),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: ApexTheme.textBody, fontSize: 10, letterSpacing: 0.8)),
+        Row(children: [
+          Expanded(child: Text(label, style: Theme.of(context).textTheme.labelMedium?.copyWith(color: ApexTheme.textBody, fontSize: 10, letterSpacing: 0.8))),
+          if (isLive != null) ...[
+            Container(width: 6, height: 6, decoration: BoxDecoration(shape: BoxShape.circle, color: isLive ? Colors.greenAccent : Colors.orangeAccent)),
+            const SizedBox(width: 4),
+            Text(isLive ? 'live' : 'synced', style: const TextStyle(fontSize: 9, color: ApexTheme.textBody)),
+          ],
+        ]),
         const SizedBox(height: 6),
         Text(value, style: Theme.of(context).textTheme.headlineSmall?.copyWith(color: color, fontWeight: FontWeight.w800)),
         const SizedBox(height: 2),

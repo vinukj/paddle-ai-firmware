@@ -8,6 +8,7 @@ import '../../domain/repositories/session_repository.dart';
 import '../../domain/repositories/sync_artifact_repository.dart';
 import '../theme/apex_theme.dart';
 import 'debug_ble_sync_demo_screen.dart';
+import 'dashboard_screen.dart';
 import 'sync_center_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -185,6 +186,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         const SizedBox(height: 8),
         _profileCard(context),
         const SizedBox(height: 16),
+        const ApexSectionLabel('Session settings'),
+        const SizedBox(height: 8),
+        _sessionSettingsCard(context),
+        const SizedBox(height: 16),
         const ApexSectionLabel('Device & calibration (current capture settings)'),
         const SizedBox(height: 8),
         _deviceCard(context),
@@ -236,6 +241,43 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           const SizedBox(height: 6),
           Text('Stored locally on this device (no cloud sync).', style: Theme.of(context).textTheme.bodySmall),
+        ],
+      ),
+    );
+  }
+
+  Widget _sessionSettingsCard(BuildContext context) {
+    return ApexCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('IMU + Sound required'),
+            subtitle: const Text('Count a hit only when IMU impact and mic sound both trigger (recommended).'),
+            value: PaddleSessionSettings.requireImuAndSound,
+            onChanged: (v) => setState(() => PaddleSessionSettings.requireImuAndSound = v),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Expanded(child: Text('Session duration (auto-stop)')),
+              DropdownButton<int>(
+                value: PaddleSessionSettings.sessionDurationMinutes,
+                items: const [30, 60, 90, 120, 150, 180]
+                    .map((m) => DropdownMenuItem<int>(value: m, child: Text('$m min')))
+                    .toList(),
+                onChanged: (v) {
+                  if (v == null) return;
+                  setState(() => PaddleSessionSettings.sessionDurationMinutes = v);
+                },
+              ),
+            ],
+          ),
+          Text(
+            'Default is 120 min. Session records offline on device; connect & sync when back.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
         ],
       ),
     );
