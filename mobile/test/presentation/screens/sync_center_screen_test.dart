@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -93,24 +94,33 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('No sessions found. Sync from a paired device.'), findsOneWidget);
+      expect(find.text('No local sessions yet. Capture live or sync from device.'), findsOneWidget);
     });
 
-    testWidgets('shows seeded demo sessions when no repository is provided',
+    testWidgets('shows empty state when no repository is provided (no seeded demo data)',
         (tester) async {
+      // Ensure default local store dir is clean so this test is deterministic.
+      final base = Directory('${Directory.systemTemp.path}/paddle_mobile_local_store');
+      if (base.existsSync()) {
+        base.deleteSync(recursive: true);
+      }
+      addTearDown(() {
+        if (base.existsSync()) {
+          base.deleteSync(recursive: true);
+        }
+      });
+
       await tester.pumpWidget(
         const MaterialApp(home: SyncCenterScreen()),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Session session-001'), findsOneWidget);
-      await tester.dragUntilVisible(
-        find.text('Session session-002'),
-        find.byType(ListView),
-        const Offset(0, -300),
+      expect(
+        find.text('No local sessions yet. Capture live or sync from device.'),
+        findsOneWidget,
       );
-      await tester.pumpAndSettle();
-      expect(find.text('Session session-002'), findsOneWidget);
+      expect(find.text('Session session-001'), findsNothing);
+      expect(find.text('Session session-002'), findsNothing);
     });
 
     testWidgets('shows artifact and commit status clearly for sessions',
@@ -276,8 +286,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Session Report'), findsOneWidget);
-      expect(find.textContaining('Sync state: committed'), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
+      await tester.dragUntilVisible(
+        find.textContaining('Sync state: committed'),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sync state: committed'), findsOneWidget);
     });
 
     testWidgets('shows clear failure and retry state when sync fails', (tester) async {

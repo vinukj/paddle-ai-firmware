@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CourtAxis Coach Dashboard (Real Data)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">CA</div>
+        <div>
+          <div class="brand-name">CourtAxis</div>
+          <div class="brand-sub">Coach Dashboard · Real data only</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="overview">Overview</button>
+        <button class="nav-btn" data-tab="groups">Roster & Groups</button>
+        <button class="nav-btn" data-tab="player">Player Detail</button>
+        <button class="nav-btn" data-tab="feedback">Feedback</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="muted small">Data source: local SQLite</div>
+        <div class="muted small">No dummy/seed data.</div>
+        <div class="muted small" id="dbStatus">Loading…</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle">Overview</h1>
+          <p class="muted" id="pageSubtitle">Real imported sessions and coach-entered records only.</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn" id="refreshBtn">Refresh</button>
+        </div>
+      </header>
+
+      <section id="tab-overview" class="tab active">
+        <div class="cards" id="overviewCards"></div>
+        <div class="grid2">
+          <div class="panel">
+            <div class="panel-head"><h2>Roster snapshot</h2><span class="muted small">Real players + latest imported session</span></div>
+            <div id="overviewRoster" class="table-wrap"></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Data availability</h2><span class="muted small">Honest capability state</span></div>
+            <div id="availabilityPanel" class="availability"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-groups" class="tab">
+        <div class="grid2">
+          <div class="panel">
+            <div class="panel-head"><h2>Create player</h2><span class="muted small">Real roster entry</span></div>
+            <form id="playerForm" class="form">
+              <label>Display name <input name="display_name" required placeholder="e.g. A. Sharma" /></label>
+              <div class="row">
+                <label>Primary sport
+                  <select name="primary_sport">
+                    <option value="">Unknown</option>
+                    <option value="padel">Padel</option>
+                    <option value="pickleball">Pickleball</option>
+                    <option value="tennis">Tennis</option>
+                  </select>
+                </label>
+                <label>Dominant hand
+                  <select name="dominant_hand">
+                    <option value="">Unknown</option>
+                    <option value="right">Right</option>
+                    <option value="left">Left</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row">
+                <label>Body weight (kg) <input name="body_weight_kg" type="number" step="0.1" min="20" max="250" placeholder="optional, needed for nutrition" /></label>
+                <label>External ref (optional) <input name="external_ref" placeholder="mobile player/device ref" /></label>
+              </div>
+              <label>Injury history note (optional) <textarea name="injury_history_note" rows="2" placeholder="Real note only"></textarea></label>
+              <button class="btn primary" type="submit">Add player</button>
+            </form>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Create group</h2><span class="muted small">Real training group</span></div>
+            <form id="groupForm" class="form">
+              <label>Group name <input name="name" required placeholder="e.g. Elite Padel Squad" /></label>
+              <div class="row">
+                <label>Sport
+                  <select name="sport">
+                    <option value="mixed">Mixed</option>
+                    <option value="padel">Padel</option>
+                    <option value="pickleball">Pickleball</option>
+                    <option value="tennis">Tennis</option>
+                  </select>
+                </label>
+                <label>Schedule <input name="schedule" placeholder="e.g. Tue/Thu 6:30 PM" /></label>
+              </div>
+              <label>Focus <input name="focus" placeholder="Real coaching focus" /></label>
+              <button class="btn primary" type="submit">Add group</button>
+            </form>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Groups</h2><span class="muted small">Assign real players to groups</span></div>
+          <div id="groupsList"></div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><h2>Roster</h2><span class="muted small">All real players</span></div>
+          <div id="rosterTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-player" class="tab">
+        <div class="panel">
+          <div class="panel-head">
+            <h2>Player detail</h2>
+            <div class="row inline">
+              <label class="inline">Player
+                <select id="playerSelect"></select>
+              </label>
+              <button class="btn" id="loadPlayerBtn">Load</button>
+            </div>
+          </div>
+          <div id="playerEmpty" class="empty">No player selected. Add a player or import a real session first.</div>
+          <div id="playerDetail" class="hidden">
+            <div class="cards" id="playerCards"></div>
+            <div class="grid2">
+              <div class="panel inner">
+                <div class="panel-head"><h3>Trends (real session metrics)</h3><span class="muted small">Usable events / CRC coverage / quality flags</span></div>
+                <div id="trendChart" class="chart"></div>
+                <div id="trendLegend" class="legend muted small"></div>
+              </div>
+              <div class="panel inner">
+                <div class="panel-head"><h3>Session summaries</h3><span class="muted small">Imported from real export JSON</span></div>
+                <div id="sessionTable" class="table-wrap"></div>
+              </div>
+            </div>
+            <div class="grid2">
+              <div class="panel inner">
+                <div class="panel-head"><h3>Injury risk (computed)</h3><span class="muted small">From available real metrics only</span></div>
+                <div id="injuryPanel"></div>
+              </div>
+              <div class="panel inner">
+                <div class="panel-head"><h3>Nutrition targets (computed)</h3><span class="muted small">From real weight + session duration only</span></div>
+                <div id="nutritionPanel"></div>
+              </div>
+            </div>
+            <div class="grid2">
+              <div class="panel inner">
+                <div class="panel-head"><h3>Add note</h3><span class="muted small">Real coach note</span></div>
+                <form id="noteForm" class="form">
+                  <textarea name="note" rows="3" placeholder="Observation, plan, follow-up..." required></textarea>
+                  <button class="btn primary" type="submit">Save note</button>
+                </form>
+                <div id="notesList"></div>
+              </div>
+              <div class="panel inner">
+                <div class="panel-head"><h3>Import real session export</h3><span class="muted small">Paste session_report_summary.json</span></div>
+                <form id="importForm" class="form">
+                  <label>Assign to player
+                    <select id="importPlayerSelect" name="player_id"></select>
+                  </label>
+                  <textarea name="payload" rows="8" placeholder='Paste JSON from session_report_summary.json' required></textarea>
+                  <button class="btn primary" type="submit">Import session</button>
+                  <div class="muted small">Or use CLI: <code>python3 backend/coach_dashboard/import_session_export.py &lt;file-or-dir&gt; --player-id &lt;id&gt;</code></div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-feedback" class="tab">
+        <div class="grid2">
+          <div class="panel">
+            <div class="panel-head"><h2>New feedback</h2><span class="muted small">Real coach feedback</span></div>
+            <form id="feedbackForm" class="form">
+              <div class="row">
+                <label>Target type
+                  <select name="target_type" id="feedbackTargetType">
+                    <option value="player">Player</option>
+                    <option value="group">Group</option>
+                  </select>
+                </label>
+                <label>Player <select name="player_id" id="feedbackPlayer"></select></label>
+                <label>Group <select name="group_id" id="feedbackGroup"></select></label>
+              </div>
+              <div class="row">
+                <label>Category
+                  <select name="category">
+                    <option value="technique">Technique</option>
+                    <option value="injury_prevention">Injury prevention</option>
+                    <option value="nutrition">Nutrition</option>
+                    <option value="strategy">Strategy</option>
+                  </select>
+                </label>
+                <label>Priority
+                  <select name="priority">
+                    <option value="routine">Routine</option>
+                    <option value="focus">Focus</option>
+                    <option value="urgent">Urgent</option>
+                  </select>
+                </label>
+              </div>
+              <label>Title <input name="title" required placeholder="Short actionable title" /></label>
+              <label>Message <textarea name="message" rows="3" required placeholder="Real feedback"></textarea></label>
+              <label>Action protocol (optional) <input name="action_protocol" placeholder="What to do next" /></label>
+              <button class="btn primary" type="submit">Save feedback</button>
+            </form>
+          </div>
+          <div class="panel">
+            <div class="panel-head"><h2>Feedback list</h2><span class="muted small">Active/completed</span></div>
+            <div id="feedbackList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

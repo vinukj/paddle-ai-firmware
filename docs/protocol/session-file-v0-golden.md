@@ -2,6 +2,8 @@
 
 **Status: DRAFT / TBD / NOT FINAL.** Do not treat as protocol-final or a frozen ABI.
 
+**Real vs mock/synthetic:** this golden is a **synthetic parity fixture** for codec/framing checks only. It is not real user/session data and must not be used as real ingestion input. Real ingestion path = real device-captured `session_file_v0` bytes decoded/verified by contract (see `data-contracts-v0.md`). No synthetic/dummy data in real ingestion path.
+
 ## Purpose
 
 `protocol/golden/session-file-v0-example.{bin,json}` is a draft composed session-file golden vector. It exercises the draft session framing in `firmware/storage/session_file.*` by composing existing draft codecs:

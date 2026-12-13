@@ -29,7 +29,8 @@ BLEService service(PADDLE_BLE_UUID_SERVICE_PADDLE);
 BLECharacteristic chrDeviceInfo(PADDLE_BLE_UUID_CHAR_DEVICE_INFO);
 BLECharacteristic chrSessionIndex(PADDLE_BLE_UUID_CHAR_SESSION_INDEX);
 BLECharacteristic chrTransferCtrl(PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL);
-BLECharacteristic chrDataChunk(PADDLE_BLE_UUID_CHAR_DATA_CHUNK); // used for live IMU notify
+BLECharacteristic chrDataChunk(PADDLE_BLE_UUID_CHAR_DATA_CHUNK); // session-file transfer chunk (sync)
+BLECharacteristic chrLiveStream(PADDLE_BLE_UUID_CHAR_LIVE_STREAM); // live IMU/event telemetry (non-sync)
 BLECharacteristic chrStatusError(PADDLE_BLE_UUID_CHAR_STATUS_ERROR);
 
 LSM6DS3 imu(I2C_MODE, 0x6A);
@@ -56,6 +57,7 @@ static volatile uint16_t g_micLastRms = 0;
 static volatile uint16_t g_micLastPeak = 0;
 static uint32_t g_micLastWindowMs = 0;
 static bool g_pdmOk = false;
+static bool g_requireImuAndSound = true; // setting: default true (IMU impact + sound)
 
 static void onPDMdata() {
   const int bytesAvailable = PDM.available();
@@ -155,9 +157,54 @@ void read_status_error(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_
   if (st == PADDLE_BLE_GATT_STATUS_OK) chr->write(buf, out_len);
 }
 
+static void refresh_ble_session_source() {
+  // Real store-and-forward: expose committed session bytes for BLE sync.
+  if (!g_recorder_ok) return;
+  // Checkpoint so committed_pos includes latest events for sync.
+  (void)paddle_session_recorder_manager_checkpoint(&g_mgr);
+  (void)paddle_ble_session_index_upsert_from_session_file(&g_sf, false);
+  (void)paddle_ble_transfer_attach_session_file_source(g_mgr.config.header.device_session_uuid, &g_sf);
+}
+
 void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *data, uint16_t len) {
   (void)conn_hdl; (void)chr;
+  // App-level real commands (start/stop recording) carried on transfer control.
+  if (len == 32 && data != NULL) {
+    const uint8_t op = data[0];
+    if (op == 0x10) { // START SESSION
+      if (!g_recorder_ok) return;
+      // Re-init a fresh RAM session for a real capture window.
+      (void)paddle_session_recorder_manager_stop(&g_mgr);
+      (void)paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf));
+      (void)paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf);
+      paddle_session_recorder_config_t cfg = {};
+      memset(&cfg, 0, sizeof(cfg));
+      memcpy(cfg.header.header_magic, "PDSH", 4);
+      cfg.header.record_size_bytes = PADDLE_CE_V0_SIZE;
+      cfg.header.imu_odr_hz = 416;
+      cfg.header.imu_accel_range_g = 16;
+      cfg.header.imu_gyro_range_dps = 2000;
+      cfg.session_start_mono_ms = millis();
+      for (int i = 0; i < 16; ++i) cfg.header.device_session_uuid[i] = (uint8_t)(0xA0 + i);
+      memcpy(cfg.trailer.trailer_magic, "PDST", 4);
+      cfg.checkpoint_interval_samples = 200;
+      (void)paddle_session_recorder_manager_set_config(&g_mgr, &cfg);
+      (void)paddle_session_recorder_manager_start(&g_mgr);
+      g_lastEventCount = 0;
+      refresh_ble_session_source();
+      Serial.println("CMD_START_SESSION");
+      return;
+    } else if (op == 0x11) { // STOP SESSION
+      if (!g_recorder_ok) return;
+      (void)paddle_session_recorder_manager_stop(&g_mgr);
+      refresh_ble_session_source();
+      Serial.println("CMD_STOP_SESSION");
+      return;
+    }
+  }
   paddle_ble_gatt_handle_write(PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, data, len);
+  // Ensure source/index are fresh for sync requests.
+  refresh_ble_session_source();
 }
 
 void startAdv() {
@@ -224,12 +271,20 @@ void setup() {
     memset(&cfg, 0, sizeof(cfg));
     memcpy(cfg.header.header_magic, "PDSH", 4);
     cfg.header.record_size_bytes = PADDLE_CE_V0_SIZE;
-    cfg.header.imu_odr_hz = 416;
+    cfg.header.imu_odr_hz = 50; /* actual loop sample rate in this demo */
     cfg.header.imu_accel_range_g = 16;
     cfg.header.imu_gyro_range_dps = 2000;
+    cfg.header.accel_scale_q16 = 1u << 16; /* raw mg units */
+    cfg.header.gyro_scale_q16 = 1u << 16;  /* raw mdps units */
+    cfg.header.accel_rms_scale_q16 = 1u << 16;
+    cfg.header.gyro_rms_scale_q16 = 1u << 16;
+    cfg.header.jerk_scale_q16 = 1u << 16;
+    cfg.header.attitude_delta_scale_q16 = 1u << 16;
+    cfg.header.feature_algo_version = 1; /* PADDLE_FEATURE_EXTRACTOR_VERSION_V1 */
     for (int i = 0; i < 16; ++i) cfg.header.device_session_uuid[i] = (uint8_t)(0xA0 + i);
     memcpy(cfg.trailer.trailer_magic, "PDST", 4);
     cfg.checkpoint_interval_samples = 200;
+    cfg.session_start_mono_ms = millis(); /* real device monotonic counter */
     if (paddle_session_recorder_manager_set_config(&g_mgr, &cfg) == PADDLE_SESSION_RECORDER_OK &&
         paddle_session_recorder_manager_start(&g_mgr) == PADDLE_SESSION_RECORDER_OK) {
       g_recorder_ok = true;
@@ -243,6 +298,7 @@ void setup() {
 
   paddle_ble_init();
   paddle_ble_gatt_service_init();
+  refresh_ble_session_source();
   paddle_ble_start_advertising();
 
   Bluefruit.autoConnLed(true);
@@ -275,9 +331,14 @@ void setup() {
 
   chrDataChunk.setProperties(CHR_PROPS_NOTIFY | CHR_PROPS_READ);
   chrDataChunk.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
-  chrDataChunk.setMaxLen(20);
-  chrDataChunk.setFixedLen(20);
+  chrDataChunk.setMaxLen(244);
   chrDataChunk.begin();
+
+  chrLiveStream.setProperties(CHR_PROPS_NOTIFY);
+  chrLiveStream.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
+  chrLiveStream.setMaxLen(20);
+  chrLiveStream.setFixedLen(20);
+  chrLiveStream.begin();
 
   chrStatusError.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   chrStatusError.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
@@ -306,6 +367,16 @@ void loop() {
     int16_t gz = (int16_t)(imu.readFloatGyroZ() * 1000.0f);
 
     if (g_recorder_ok) {
+      /* Real derived mic impact features (no raw audio) snapshot for recorder. */
+      paddle_recorder_mic_features_t mic = {};
+      mic.valid = g_pdmOk;
+      mic.envelope_peak_raw = g_micLastPeak;
+      mic.transient_energy_raw = g_micLastRms; /* RMS proxy as transient energy feature (DRAFT/TBD scale) */
+      mic.imu_offset_ms = 0; /* TBD: requires synchronized IMU+mic transient timing */
+      mic.post_transient_ringdown_raw = 0; /* TBD */
+      mic.pre_event_noise_raw = 0; /* TBD */
+      paddle_recorder_set_mic_features(&g_mgr.recorder, &mic);
+
       paddle_imu_sample_t s = {};
       s.timestamp_us = (uint32_t)micros();
       s.accel_mg[0] = ax; s.accel_mg[1] = ay; s.accel_mg[2] = az;
@@ -327,42 +398,86 @@ void loop() {
       put_i16_le(p + 15, gz);
       put_u16_le(p + 17, g_seq++);
       p[19] = micRmsU8();
-      chrDataChunk.notify(p, sizeof(p));
+      chrLiveStream.notify(p, sizeof(p));
 
-      // Type 2: real event metrics when new candidate detected
+      // Type 2: real event metrics when new candidate detected (from recorded event features).
       paddle_session_file_info_t info = {};
       if (g_recorder_ok && paddle_session_file_get_info(&g_sf, &info) && info.event_count != g_lastEventCount) {
         g_lastEventCount = info.event_count;
+        const paddle_recorder_t *rec = paddle_session_recorder_manager_recorder(&g_mgr);
+        const paddle_candidate_event_v0_t *ev = (rec && rec->has_last_event) ? &rec->last_event : NULL;
+        const paddle_candidate_features_t *feat = (rec && rec->has_last_event) ? &rec->last_features : NULL;
+
         const uint16_t micPeak = g_micLastPeak;
         const uint8_t micRms = micRmsU8();
         // DRAFT contact confirmation: IMU candidate + mic transient above threshold.
         const bool micConfirmed = (micPeak >= 1200 || micRms >= 25); // DRAFT/TBD
+
+        auto mag3_u16 = [](uint16_t a, uint16_t b, uint16_t c) -> uint16_t {
+          return (uint16_t)min(65535.0, sqrt((double)a * a + (double)b * b + (double)c * c));
+        };
+        auto abs16 = [](int16_t v) -> uint16_t { return (v < 0) ? (uint16_t)(-(int32_t)v) : (uint16_t)v; };
+
+        const uint16_t durMs = ev ? ev->total_event_duration_ms : 0;
+        const uint16_t accelPeakMag = feat ? feat->accel_peak_mag_mg
+          : mag3_u16(abs16(ax), abs16(ay), abs16(az));
+        const uint16_t gyroPeakMag = feat ? feat->gyro_peak_mag_mdps
+          : mag3_u16(abs16(gx), abs16(gy), abs16(gz));
+        const uint16_t accelRmsMag = feat ? feat->accel_rms_mag_mg : accelPeakMag;
+        const uint16_t jerk = ev ? ev->peak_jerk_proxy_raw : 0;
+        const uint16_t attDeltaMag = feat ? mag3_u16(abs16(feat->attitude_delta_deg_x10[0]),
+                                                     abs16(feat->attitude_delta_deg_x10[1]),
+                                                     abs16(feat->attitude_delta_deg_x10[2])) : 0;
+        const uint16_t qf = ev ? ev->quality_flags : 0;
+
+        // Setting: IMU impact + sound required by default.
+        if (g_requireImuAndSound && !micConfirmed) {
+          Serial.print("EVENT_SUPPRESSED_NO_SOUND count=");
+          Serial.println(info.event_count);
+          refresh_ble_session_source();
+        } else {
         uint8_t e[20] = {0};
         e[0] = 2;
-        put_u32_le(e + 1, now);
-        put_u16_le(e + 5, (uint16_t)(info.event_count & 0xFFFF));
-        uint16_t pax = (uint16_t)(ax < 0 ? -ax : ax);
-        uint16_t pay = (uint16_t)(ay < 0 ? -ay : ay);
-        uint16_t paz = (uint16_t)(az < 0 ? -az : az);
-        uint16_t pgx = (uint16_t)(gx < 0 ? -gx : gx);
-        // pack: peak accel x/y/z, gyro x, micPeak(u16), micRms+flags
-        put_u16_le(e + 7, pax);
-        put_u16_le(e + 9, pay);
-        put_u16_le(e + 11, paz);
-        put_u16_le(e + 13, pgx);
-        put_u16_le(e + 15, micPeak);
-        e[17] = micRms;
-        e[18] = (uint8_t)((1 << 0) | (micConfirmed ? (1 << 1) : 0)); // bit0=imu hit, bit1=mic confirmed
-        e[19] = 1;
-        chrDataChunk.notify(e, sizeof(e));
+        put_u16_le(e + 1, (uint16_t)(info.event_count & 0xFFFF));
+        put_u16_le(e + 3, durMs);
+        put_u16_le(e + 5, accelPeakMag);
+        put_u16_le(e + 7, gyroPeakMag);
+        put_u16_le(e + 9, accelRmsMag);
+        put_u16_le(e + 11, jerk);
+        put_u16_le(e + 13, attDeltaMag);
+        put_u16_le(e + 15, micPeak); // real derived mic envelope peak (no raw audio)
+        e[17] = micRms;               // real derived mic RMS proxy
+        uint8_t flags = (uint8_t)(1 << 0); // bit0=imu hit
+        if (micConfirmed) flags |= (uint8_t)(1 << 1); // bit1=mic confirmed
+        if (ev && (qf & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) == 0) flags |= (uint8_t)(1 << 2); // bit2=real extracted features
+        if (qf & PADDLE_FEATURE_QF_AUDIO_UNAVAILABLE) flags |= (uint8_t)(1 << 3);
+        if (qf & PADDLE_FEATURE_QF_CLIPPING_SUSPECTED) flags |= (uint8_t)(1 << 4);
+        if (qf & PADDLE_FEATURE_QF_SEQ_GAP_DETECTED) flags |= (uint8_t)(1 << 5);
+        if (qf & PADDLE_FEATURE_QF_WINDOW_TRUNCATED) flags |= (uint8_t)(1 << 6);
+        e[18] = flags;
+        e[19] = (uint8_t)(qf & 0xFF); // quality flags low byte (real)
+        chrLiveStream.notify(e, sizeof(e));
+
         Serial.print("EVENT_DETECTED count=");
         Serial.print(info.event_count);
+        if (ev) {
+          Serial.print(" seq="); Serial.print((unsigned long)ev->event_sequence);
+          Serial.print(" durMs="); Serial.print((unsigned)ev->total_event_duration_ms);
+          Serial.print(" accelPeakMagMg="); Serial.print((unsigned)accelPeakMag);
+          Serial.print(" gyroPeakMagMdps="); Serial.print((unsigned)gyroPeakMag);
+          Serial.print(" accelRmsMagMg="); Serial.print((unsigned)accelRmsMag);
+          Serial.print(" jerk="); Serial.print((unsigned)jerk);
+          Serial.print(" attDeltaMagDegX10="); Serial.print((unsigned)attDeltaMag);
+          Serial.print(" qf=0x"); Serial.print((unsigned)qf, HEX);
+        }
         Serial.print(" micPeak=");
         Serial.print(micPeak);
         Serial.print(" micRms=");
         Serial.print(micRms);
         Serial.print(" micConfirmed=");
         Serial.println(micConfirmed ? 1 : 0);
+        refresh_ble_session_source();
+        }
       }
     }
   }

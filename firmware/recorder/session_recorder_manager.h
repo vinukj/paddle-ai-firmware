@@ -65,6 +65,10 @@ typedef struct {
 
     /* Checkpoint flags passed to session_file_checkpoint (DRAFT/TBD). */
     uint8_t checkpoint_flags;
+
+    /* Optional real device clock metadata (set by caller from device clock/counters). */
+    uint64_t session_start_unix_ms; /* 0 = leave as-is from header template */
+    uint32_t session_start_mono_ms; /* monotonic ms counter at session start (0 if unknown) */
 } paddle_session_recorder_config_t;
 
 typedef struct {
@@ -80,6 +84,11 @@ typedef struct {
     uint32_t samples_since_checkpoint;
     uint32_t checkpoints_written;
     bool trailer_written;
+
+    /* Real session timing metadata (from device monotonic clock/counters). */
+    uint32_t session_start_mono_ms;
+    uint32_t last_sample_mono_ms;
+    uint32_t session_duration_ms; /* updated on feed/stop; 0 if unknown */
 } paddle_session_recorder_manager_t;
 
 /* Initialize manager state. Does not touch session_file buffer contents. */

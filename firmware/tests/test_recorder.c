@@ -1,12 +1,12 @@
 /*
- * Draft host tests for firmware/recorder/recorder.c (Phase 1 recorder pipeline skeleton).
+ * Draft host tests for firmware/recorder/recorder.c (Phase 1 recorder pipeline).
  *
- * Wires ring_buffer + candidate_detector + feature_window placeholder into a draft
+ * Wires ring_buffer + candidate_detector + real feature_window extraction into a
  * flow producing paddle_candidate_event_v0_t and appending through session_file API.
  *
  * DRAFT / NOT HARDWARE-VERIFIED:
  * - Detector thresholds are test-only placeholders (TBD from Phase 0).
- * - Feature extraction is placeholder; events carry PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER.
+ * - Feature extraction is real/deterministic from hand-crafted samples, not hardware-validated.
  * - CRC is CCITT-FALSE placeholder (NOT protocol-final).
  *
  * Compile/run from repo root:
@@ -130,9 +130,14 @@ static void test_feed_produces_draft_event_without_sink(void) {
     ASSERT_EQ_U32(rec.last_event.event_sequence, 0, "first seq 0");
     ASSERT_EQ_U32(rec.last_event.schema_version, 0, "schema version");
     ASSERT_EQ_U32(rec.last_event.event_start_ms, 20, "start ms from timestamp_us (draft)");
-    /* Feature extraction is placeholder => quality flag must be present. */
-    ASSERT_TRUE((rec.last_event.quality_flags & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) != 0,
-                "placeholder feature quality flag set (TBD)");
+    /* Real feature extraction: single-sample window gives deterministic peaks/RMS. */
+    ASSERT_TRUE((rec.last_event.quality_flags & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) == 0,
+                "real extraction should not set placeholder flag");
+    ASSERT_TRUE((rec.last_event.quality_flags & PADDLE_FEATURE_QF_INSUFFICIENT_DYNAMICS) != 0,
+                "single-sample window flagged insufficient dynamics");
+    ASSERT_EQ_INT(rec.last_event.peak_accel_xyz[2], 2000, "peak accel z from real sample");
+    ASSERT_EQ_U32(rec.last_event.accel_rms_xyz[2], 2000, "rms accel z from real sample");
+    ASSERT_EQ_U32(rec.last_event.total_event_duration_ms, 0, "single-sample duration 0ms");
     /* CRC is placeholder (CCITT-FALSE) computed by codec; verify by encoding. */
     uint8_t encoded[PADDLE_CE_V0_SIZE];
     ASSERT_EQ_INT(paddle_candidate_event_v0_encode(encoded, &rec.last_event), 0, "encode ok");
@@ -177,9 +182,11 @@ static void test_feed_appends_through_session_file_sink(void) {
     uint32_t next = 0;
     ASSERT_EQ_INT(paddle_session_file_read_event(&sf, off, &ev, &next), PADDLE_JOURNAL_OK, "read event 0");
     ASSERT_EQ_U32(ev.event_sequence, 0, "seq 0");
-    ASSERT_TRUE((ev.quality_flags & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) != 0, "placeholder flag");
+    ASSERT_TRUE((ev.quality_flags & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) == 0, "no placeholder flag");
+    ASSERT_EQ_INT(ev.peak_accel_xyz[2], 2000, "event0 peak accel z real");
     ASSERT_EQ_INT(paddle_session_file_read_event(&sf, next, &ev, &next), PADDLE_JOURNAL_OK, "read event 1");
     ASSERT_EQ_U32(ev.event_sequence, 1, "seq 1");
+    ASSERT_EQ_INT(ev.peak_accel_xyz[2], -2000, "event1 peak accel z real (signed)");
 }
 
 static void test_sink_full_returns_error_but_event_produced(void) {
@@ -207,17 +214,58 @@ static void test_sink_full_returns_error_but_event_produced(void) {
     ASSERT_EQ_U32(rec.events_appended, 0, "not appended");
 }
 
+static void test_mic_features_and_magnitudes_exposed(void) {
+    paddle_recorder_t rec;
+    ASSERT_TRUE(paddle_recorder_init(&rec), "init");
+    paddle_recorder_set_output_meta(&rec, 0, 1);
+
+    paddle_candidate_detector_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.accel_threshold_mg = 1500; /* TBD */
+    cfg.min_samples_above = 1;
+    cfg.cooldown_samples = 10;
+    ASSERT_TRUE(paddle_recorder_configure_detector(&rec, &cfg), "configure");
+
+    paddle_recorder_mic_features_t mic;
+    memset(&mic, 0, sizeof(mic));
+    mic.valid = true;
+    mic.envelope_peak_raw = 2222;
+    mic.transient_energy_raw = 333;
+    mic.imu_offset_ms = -4;
+    mic.post_transient_ringdown_raw = 111;
+    mic.pre_event_noise_raw = 22;
+    paddle_recorder_set_mic_features(&rec, &mic);
+
+    paddle_imu_sample_t above = make_sample(1, 10000, 2000);
+    above.accel_mg[0] = 300;
+    above.accel_mg[1] = 400;
+    above.gyro_mdps[0] = 100;
+    ASSERT_EQ_INT(paddle_recorder_feed_sample(&rec, &above), PADDLE_RECORDER_OK, "feed ok");
+    ASSERT_TRUE(rec.has_last_event, "has event");
+    ASSERT_EQ_U32(rec.last_event.audio_envelope_peak_raw, 2222, "mic envelope in event");
+    ASSERT_EQ_U32(rec.last_event.audio_transient_band_energy_raw, 333, "mic transient in event");
+    ASSERT_EQ_INT(rec.last_event.audio_imu_transient_offset_ms, -4, "mic offset in event");
+    ASSERT_EQ_U32(rec.last_event.post_transient_ringdown_raw, 111, "mic ringdown in event");
+    ASSERT_EQ_U32(rec.last_event.pre_event_noise_energy_raw, 22, "mic noise in event");
+    ASSERT_TRUE((rec.last_event.quality_flags & PADDLE_FEATURE_QF_AUDIO_UNAVAILABLE) == 0, "audio unavailable not set");
+    /* Real derived magnitudes exposed in last_features. */
+    ASSERT_EQ_U32(rec.last_features.accel_peak_mag_mg, 2061, "accel peak magnitude"); /* sqrt(300^2+400^2+2000^2)=2061 */
+    ASSERT_EQ_U32(rec.last_features.gyro_peak_mag_mdps, 100, "gyro peak magnitude");
+    ASSERT_TRUE(rec.last_features.peak_jerk_proxy == 0, "single-sample jerk zero");
+}
+
 int main(void) {
     test_init_and_invalid();
     test_configure_detector_tbd_thresholds();
     test_feed_produces_draft_event_without_sink();
     test_feed_appends_through_session_file_sink();
     test_sink_full_returns_error_but_event_produced();
+    test_mic_features_and_magnitudes_exposed();
 
     if (g_failures != 0) {
         fprintf(stderr, "%d test(s) failed\n", g_failures);
         return 1;
     }
-    printf("PASS: recorder draft pipeline tests (feature extraction/thresholds/CRC are TBD placeholders)\n");
+    printf("PASS: recorder draft pipeline tests (real feature extraction, thresholds/CRC still DRAFT/TBD)\n");
     return 0;
 }

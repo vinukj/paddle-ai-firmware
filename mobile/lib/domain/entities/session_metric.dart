@@ -1,5 +1,9 @@
 /// Traceable session metric (§7).
-enum EvidenceClass { measured, proxy, model }
+/// measured = directly measured from real captured data
+/// proxy = deterministic proxy derived from measured data (labeled as proxy)
+/// model = model-generated (must be versioned/validated; not faked here)
+/// unknown = not available / not measured / not supported (explicit)
+enum EvidenceClass { measured, proxy, model, unknown }
 
 class SessionMetric {
   const SessionMetric({

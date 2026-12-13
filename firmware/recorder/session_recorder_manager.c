@@ -135,6 +135,11 @@ paddle_session_recorder_status_t paddle_session_recorder_manager_start(
     }
 
     apply_header_defaults(&mgr->config.header);
+    /* Real device clock metadata (when provided by caller). */
+    if (mgr->config.session_start_unix_ms != 0) {
+        mgr->config.header.session_start_unix_ms = mgr->config.session_start_unix_ms;
+    }
+    mgr->config.header.event_count = 0;
 
     /* Reset recorder runtime counters but keep detector config/sink attachment. */
     paddle_recorder_reset(&mgr->recorder);
@@ -155,6 +160,9 @@ paddle_session_recorder_status_t paddle_session_recorder_manager_start(
     mgr->samples_since_checkpoint = 0;
     mgr->checkpoints_written = 0;
     mgr->trailer_written = false;
+    mgr->session_start_mono_ms = mgr->config.session_start_mono_ms;
+    mgr->last_sample_mono_ms = mgr->config.session_start_mono_ms;
+    mgr->session_duration_ms = 0;
     set_status(mgr, PADDLE_SESSION_RECORDER_OK);
     return PADDLE_SESSION_RECORDER_OK;
 }
@@ -191,6 +199,19 @@ paddle_session_recorder_status_t paddle_session_recorder_manager_feed_sample(
 
     mgr->samples_fed++;
     mgr->samples_since_checkpoint++;
+
+    /* Real duration from device monotonic sample timestamps/counters. */
+    {
+        uint32_t sample_mono_ms = sample->timestamp_us / 1000u;
+        if (mgr->samples_fed == 1) {
+            if (mgr->session_start_mono_ms == 0) mgr->session_start_mono_ms = sample_mono_ms;
+            mgr->last_sample_mono_ms = sample_mono_ms;
+            mgr->session_duration_ms = 0;
+        } else if (sample_mono_ms >= mgr->session_start_mono_ms) {
+            mgr->last_sample_mono_ms = sample_mono_ms;
+            mgr->session_duration_ms = sample_mono_ms - mgr->session_start_mono_ms;
+        }
+    }
 
     if (mgr->config.checkpoint_interval_samples > 0 &&
         mgr->samples_since_checkpoint >= mgr->config.checkpoint_interval_samples) {
@@ -263,6 +284,7 @@ paddle_session_recorder_status_t paddle_session_recorder_manager_stop(
     paddle_session_trailer_v0_t tr = mgr->config.trailer;
     apply_trailer_defaults(&tr, &mgr->config.header);
     tr.final_event_count = info.event_count;
+    mgr->config.header.event_count = info.event_count;
     if (mgr->session_file->has_first_event_seq) {
         tr.first_event_seq = mgr->session_file->first_event_seq;
         tr.last_event_seq = mgr->session_file->last_event_seq;

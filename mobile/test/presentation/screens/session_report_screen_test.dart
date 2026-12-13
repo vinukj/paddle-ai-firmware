@@ -125,12 +125,18 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Session Report'), findsOneWidget);
-      expect(find.textContaining('Sync state: committed'), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-label')), findsOneWidget);
       expect(find.byKey(const Key('no-ml-claims-label')), findsOneWidget);
       expect(find.textContaining('No ML claims'), findsOneWidget);
       expect(find.textContaining('Pending validation'), findsWidgets);
+      await tester.dragUntilVisible(
+        find.textContaining('Sync state: committed'),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Sync state: committed'), findsOneWidget);
       await tester.dragUntilVisible(
         find.text('Deterministic counts'),
         find.byType(ListView),
@@ -147,7 +153,6 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('sample: 2/'), findsWidgets);
-      expect(find.textContaining('session-report-skeleton-v1'), findsWidgets);
     });
 
     testWidgets('shows not found for missing session', (tester) async {
@@ -183,8 +188,14 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Session Report'), findsOneWidget);
-      expect(find.textContaining('Artifact status: not found'), findsOneWidget);
       expect(find.byKey(const Key('pending-validation-banner')), findsOneWidget);
+      await tester.dragUntilVisible(
+        find.byKey(const Key('raw-sync-artifact-card')),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Artifact status: not found'), findsOneWidget);
     });
 
     testWidgets('shows parsed session-file summary when raw sync artifact is available',
@@ -217,6 +228,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.dragUntilVisible(
+        find.byKey(const Key('raw-sync-artifact-card')),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('raw-sync-artifact-card')), findsOneWidget);
       expect(find.textContaining('Artifact status: present'), findsOneWidget);
 
@@ -319,6 +336,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.dragUntilVisible(
+        find.byKey(const Key('raw-sync-artifact-card')),
+        find.byType(ListView),
+        const Offset(0, -200),
+      );
+      await tester.pumpAndSettle();
       expect(find.textContaining('Artifact status: present'), findsOneWidget);
       expect(
         find.byKey(const Key('parsed-session-file-summary-card')),

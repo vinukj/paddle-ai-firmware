@@ -1,6 +1,7 @@
 import '../domain/entities/raw_sync_artifact.dart';
 import '../domain/entities/session.dart';
 import '../domain/entities/session_metric.dart';
+import '../domain/entities/session_summary.dart';
 import 'deterministic_metrics.dart';
 
 /// Deterministic session report skeleton.
@@ -22,6 +23,8 @@ class SessionReport {
     required this.pendingValidationLabel,
     this.rawSyncArtifact,
     this.deterministicMetrics = DeterministicMetrics.empty,
+    this.sessionSummary,
+    this.baselineComparison,
   });
 
   final Session session;
@@ -41,6 +44,12 @@ class SessionReport {
 
   /// Deterministic/proxy metrics computed from committed candidate events.
   final DeterministicMetrics deterministicMetrics;
+
+  /// CourtAxis-style summary built from real captured data (no fake HR/UWB/ML).
+  final SessionSummary? sessionSummary;
+
+  /// Deterministic self-comparison against local baseline (when available).
+  final SessionBaselineComparison? baselineComparison;
 
   int get usableEventCount => crcOkCount;
 

@@ -9,3 +9,7 @@ logs/
 get-platformio.py
 __pycache__/
 *.pyc
+
+# Local backend runtime DB
+backend/*.db
+backend/*.sqlite

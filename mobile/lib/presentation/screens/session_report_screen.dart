@@ -220,6 +220,8 @@ class _ReportBody extends StatelessWidget {
         _MetricsCard(metrics: report.metrics),
         const SizedBox(height: 12),
         _CaveatsCard(caveats: report.qualityCaveats),
+        const SizedBox(height: 12),
+        const _EvidenceAndAvailabilityCard(),
       ],
     );
   }
@@ -595,6 +597,43 @@ class _ParsedSessionFileSummaryCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: Text('$label: $value', key: key),
+    );
+  }
+}
+
+class _EvidenceAndAvailabilityCard extends StatelessWidget {
+  const _EvidenceAndAvailabilityCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      key: const Key('evidence-availability-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Evidence & availability', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            const Text(
+              'Evidence labels used in this report:\n'
+              '• measured — directly computed from recorded sensor/session data.\n'
+              '• proxy — deterministic estimate derived from measured signals (DRAFT).\n'
+              '• model — would come from a validated model (not used here).\n'
+              '• unavailable — no real data source / not measured.',
+            ),
+            const SizedBox(height: 8),
+            Text('Unavailable signals', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 4),
+            const Text(
+              '• Heart rate / HR zones: unavailable (no HR sensor).\n'
+              '• UWB / court position: unavailable (no UWB/location data).\n'
+              '• Ball speed / shot outcome: unavailable (not measured).\n'
+              '• ML stroke classification: unavailable (no validated model; no ML claims shown).',
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

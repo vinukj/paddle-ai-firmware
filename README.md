@@ -1,268 +1,225 @@
-# Paddle AI Firmware (nRF52840 Sense Starter Kit)
+# Paddle AI (XIAO nRF52840 Sense + Mobile + Backend)
 
-Base firmware starter kit for the **Seeed Studio XIAO nRF52840 Sense** using **PlatformIO** in **VS Code**.
+End-to-end paddle-sports sensor project for **Seeed Studio XIAO nRF52840 Sense**.
 
-This initial check-in includes a simple baseline sketch that:
-- prints chip/device information over USB serial at boot
-- blinks the onboard LED
-- prints a heartbeat message every 5 seconds
+The system is designed around **offline-first store-and-forward**:
+- NRF records real IMU + mic-derived features on-device during a session.
+- Phone connects over BLE, starts/stops a device session, syncs recorded session bytes, processes analytics on-phone, then (optionally) uploads to backend.
+- Live BLE stream is a debug/bonus path; **offline capture + sync is the main flow**.
 
-## Hardware
+> Status: DRAFT / actively wired. Real sensor data path is implemented; some protocol/storage pieces are still draft (see Limitations).
 
-- **Board:** [Seeed Studio XIAO nRF52840 Sense](https://wiki.seeedstudio.com/XIAO_BLE/)
-- **MCU:** Nordic nRF52840 (ARM Cortex-M4F @ 64 MHz)
-- **Memory:** 1 MB flash + 256 KB RAM (+ 2 MB onboard QSPI flash on board)
-- **USB:** Native USB (TinyUSB / UF2 bootloader)
-- **Onboard sensors:** PDM microphone, 6-axis IMU (LSM6DS3TR-C)
+## What Works Now (Code)
 
-## Prerequisites / Downloads
+- **Firmware (NRF52840 Sense / PlatformIO)**
+  - Real IMU sampling (LSM6DS3) + PDM mic RMS/peak features (no raw audio stored/streamed).
+  - Deterministic on-device candidate event detection (IMU threshold + debounce/cooldown).
+  - **IMU + Sound gating** (default ON): event is counted only when IMU impact and mic transient are both present (configurable in mobile UI).
+  - BLE GATT demo service (Bluefruit) with live stream + transfer/control chars.
+  - Store-and-forward session commands over BLE: `START_SESSION (0x10)` / `STOP_SESSION (0x11)`.
+  - Session bytes exposed for BLE sync (RAM-backed session file in demo); delete-after-sync clears index/source in demo.
+- **Mobile app (Flutter, `mobile/`)**
+  - One-button session flow: **Connect & Start Session** → (phone can disconnect) → **Connect & Sync**.
+  - Syncs pending session bytes from device, decodes session file v0, saves session/events locally, computes deterministic analytics on-phone, shows report.
+  - Session duration setting (default 120 min) and IMU+Sound toggle.
+  - Performance view shows live/synced indicator (not fake real-time only).
+  - Local file-backed repository (`LocalCourtAxisRepository`) for sessions/events/artifacts/profiles/calibration.
+  - Best-effort backend upload after local save (real data only).
+- **Backend (`backend/`, Python stdlib + SQLite)**
+  - Idempotent ingest API for sessions/events (`POST /v1/ingest/session`).
+  - Feedback endpoint (`POST /v1/sessions/{device}/{session}/feedback`).
+  - Session list/get endpoints for debug/coach.
+- **Coach dashboard (`backend/coach_dashboard/`)**
+  - Reads SQLite DB / real exported data (no synthetic seed data).
 
-Install these before opening the project:
+## Architecture (Offline-first)
 
-1. **Visual Studio Code**
-   - Download: https://code.visualstudio.com/
+1. **Phone connects** to `PaddleLive` over BLE.
+2. Phone taps **Connect & Start Session**.
+   - App syncs any pending on-device session first (if present).
+   - App sends `START_SESSION` to NRF.
+3. **NRF records locally** (IMU+mic features + candidate events into RAM session file in demo).
+4. Phone may disconnect / BLE off (out of range). NRF keeps advertising.
+5. User returns and taps **Connect & Sync**.
+   - App reconnects, sends `STOP_SESSION` (best effort), pulls session bytes via BLE transfer chars, commits locally.
+   - App decodes session file v0 and computes deterministic metrics on-phone.
+   - App requests delete-after-commit on NRF.
+   - UI updates and opens session report.
 
-2. **PlatformIO IDE extension for VS Code**
-   - VS Code Marketplace: https://marketplace.visualstudio.com/items?itemName=platformio.platformio-ide
-   - Or install from VS Code: Extensions (`Cmd+Shift+X` on macOS) → search `PlatformIO IDE` → Install.
+## BLE Contract (Current Draft)
 
-3. **Python 3** (required by PlatformIO Core)
-   - macOS usually includes Python 3; PlatformIO can also manage its own environment.
-   - Download if needed: https://www.python.org/downloads/
+Service UUID: `00000001-5044-4c45-8000-000000000000`
 
-4. **Git** (to clone/push this repo)
-   - Download: https://git-scm.com/downloads
+| Characteristic | UUID | Purpose |
+|---|---|---|
+| Device Info | `00000002-...` | Device info (draft) |
+| Session Index | `00000003-...` | Recorded session index for sync |
+| Transfer Control | `00000004-...` | Start/Stop session + transfer commands |
+| Data Chunk | `00000005-...` | Session-file chunk reads (store-and-forward sync) |
+| Status/Error | `00000006-...` | Status/error (draft) |
+| Live Stream | `00000007-...` | Live telemetry notifications (debug/bonus) |
 
-5. **USB data cable** for XIAO nRF52840 Sense
-   - Must be a data-capable cable (not charge-only).
+Notes:
+- **Live stream UUID was split from Data Chunk** to avoid collision (`00000007` = live, `00000005` = sync chunks).
+- Transfer protocol is a minimal draft for real-device testing; may need adjustment during hardware validation.
 
-> No separate Arduino Board Manager setup is required for this PlatformIO project.
-
-## Project Structure
+## Repository Layout
 
 ```text
 .
-├── .gitignore
-├── .vscode/
-│   └── extensions.json          # Recommends PlatformIO extension
-├── boards/
-│   └── seeed_xiao_nrf52840_sense_usb.json  # Optional/custom board definition (not used by default env)
-├── platformio.ini               # PlatformIO environment/config
-├── src/
-│   └── main.cpp                 # Firmware entry point
-└── README.md
+├── src/                         # Firmware app entrypoints (Arduino/PlatformIO)
+│   ├── main.cpp                 # Default IMU probe
+│   └── ble_gatt_demo.cpp        # BLE demo (live + store-and-forward commands/sync)
+├── firmware/                    # Firmware modules (BLE, detector, recorder, protocol, storage)
+├── mobile/                      # Flutter mobile app
+│   ├── lib/presentation/         # UI screens (Session/Dashboard, Sync, Report, etc.)
+│   ├── lib/sync/                # BLE GATT sync client + orchestrator
+│   ├── lib/analysis/            # Deterministic metrics/report builder
+│   ├── lib/api/                 # Backend upload client
+│   └── lib/data/                # Local repositories
+├── backend/                     # Python stdlib ingest API + SQLite schema
+│   └── coach_dashboard/         # Coach dashboard (real data / DB)
+├── docs/                        # Protocol/contracts/notes
+├── scripts/                     # Host tests / helpers
+└── platformio.ini
 ```
 
-## PlatformIO Configuration (`platformio.ini`)
+## Prerequisites
 
-The project uses this environment:
+### Firmware
+- VS Code + PlatformIO IDE
+- Python 3
+- USB data cable
+- Seeed XIAO nRF52840 Sense
 
-```ini
-; XIAO nRF52840 Sense — correct board + upload config
-[env:seeed_xiao_nrf52840_sense]
-platform = https://github.com/Seeed-Studio/platform-seeedboards.git
-board = seeed-xiao-afruitnrf52-nrf52840-sense
-framework = arduino
-monitor_speed = 115200
-monitor_filters = default, log2file
-monitor_rts = 0
-monitor_dtr = 0
-```
+### Mobile
+- Flutter SDK (stable)
+- Android/iOS device with BLE (real device recommended)
 
-### Why these settings matter
+### Backend
+- Python 3 (stdlib only; no pip install required for basic API)
 
-- **platform**: Uses Seeed Studio's PlatformIO platform package for XIAO boards.
-- **board**: Selects the XIAO nRF52840 Sense board definition.
-- **framework = arduino**: Uses the Adafruit/Arduino nRF52 core provided by the platform.
-- **monitor_speed = 115200**: Matches `Serial.begin(115200);` in firmware.
-- **monitor_rts = 0 / monitor_dtr = 0**: Prevents monitor open/close from toggling control lines unexpectedly.
+## Firmware: Build / Flash
 
-## Getting Started (VS Code + PlatformIO)
-
-### 1. Clone the repository
+Run from repo root (not `mobile/`):
 
 ```bash
-git clone https://github.com/vinukj/paddle-ai-firmware.git
-cd paddle-ai-firmware
-```
-
-### 2. Open in VS Code
-
-```bash
-code .
-```
-
-When prompted, install recommended extensions (PlatformIO IDE).
-
-### 3. Let PlatformIO install dependencies
-
-On first open/build, PlatformIO will automatically download:
-- Seeed Studio platform/package dependencies
-- nRF52 Arduino framework/toolchain
-- adafruit-nrfutil and required tools
-
-This may take several minutes on first setup.
-
-### 4. Build the firmware
-
-From VS Code:
-- Use PlatformIO sidebar → `Project Tasks` → `seeed_xiao_nrf52840_sense` → `General` → `Build`
-
-Or from terminal:
-
-```bash
+cd /Users/vinayjagtap/Codes/paddle-device
 export PATH="$HOME/.platformio/penv/bin:$PATH"
-pio run
-```
 
-### 5. Put the board in bootloader mode (if needed)
-
-For XIAO nRF52840 Sense:
-1. Connect the board via USB data cable.
-2. **Double-tap the RESET button** quickly.
-3. The board should enter UF2 bootloader mode. On macOS, you may see a `XIAO-SENSE` volume.
-
-If the board is already running a compatible UF2/serial bootloader, PlatformIO upload may also auto-reset it.
-
-### 6. Upload/Flash firmware
-
-From VS Code:
-- PlatformIO → `Project Tasks` → `seeed_xiao_nrf52840_sense` → `General` → `Upload`
-
-**Firmware envs (DRAFT):**
-
-```bash
-# Default IMU probe
-pio run -e seeed_xiao_nrf52840_sense -t upload
-
-# PDM feature-only spike (no raw audio storage/print)
-pio run -e seeed_xiao_nrf52840_sense_pdm_spike -t upload
-
-# QSPI read-only probe (no erase/write; debug scaffold)
-pio run -e seeed_xiao_nrf52840_sense_qspi_spike_adafruit -t upload
-
-# BLE Bluefruit advert/notify spike
-pio run -e seeed_xiao_nrf52840_sense_ble_spike -t upload
-
-# BLE GATT demo (draft paddle service/characteristics, Bluefruit)
+# Flash BLE demo (recommended for mobile store-and-forward flow)
 pio run -e seeed_xiao_nrf52840_sense_ble_gatt_demo -t upload
-
-# Recorder demo (IMU + RAM session_file, no flash/BLE)
-pio run -e seeed_xiao_nrf52840_sense_recorder_demo -t upload
-```
-
-After a spike, reflash the default `seeed_xiao_nrf52840_sense` env.
-
-Or from terminal:
-
-```bash
-export PATH="$HOME/.platformio/penv/bin:$PATH"
-pio run -t upload
-```
-
-Expected success message includes `Device programmed.`
-
-### 7. Monitor serial output
-
-From VS Code:
-- PlatformIO → `Project Tasks` → `seeed_xiao_nrf52840_sense` → `General` → `Monitor`
-
-Or from terminal:
-
-```bash
-export PATH="$HOME/.platformio/penv/bin:$PATH"
-pio device monitor -b 115200
-```
-
-If you open the monitor after boot, you may miss the startup banner. Single-tap RESET once to see the full boot output.
-
-## Expected Serial Output
-
-At boot, the firmware prints chip information:
-
-```text
-==========================================
-   Seeed XIAO nRF52840 Sense - Chip Info
-==========================================
-CPU Freq: 64 MHz (ARM Cortex-M4F)
-Flash Size: 1MB internal + 2MB QSPI Flash
-RAM Size: 256 KB
-Device ID (FICR): 0x...
-MAC Address: ...
-Onboard Sensors:
-  - PDM Digital Microphone (Audio)
-  - 6-axis IMU (LSM6DS3TR-C)
-==========================================
-```
-
-Then every 5 seconds:
-
-```text
-Heartbeat [uptime ms]: 16179
-```
-
-The onboard LED also blinks during normal operation.
-
-## Firmware Notes
-
-- `src/main.cpp` is the application entry point.
-- `#include <Adafruit_TinyUSB.h>` is included to ensure PlatformIO/LDF links the framework TinyUSB stack cleanly for USB CDC serial.
-- The sketch waits up to 5 seconds for USB serial host connection at startup, then continues and prints chip info.
-
-## Common Issues & Troubleshooting
-
-### `command 'arduino.showBoardManager' not found` in VS Code
-
-This project is a **PlatformIO** project. That command comes from the Arduino VS Code extension, not PlatformIO. Use PlatformIO Build/Upload/Monitor instead of Arduino Board Manager.
-
-### Upload fails / no port found
-
-- Confirm USB cable supports data.
-- Double-tap RESET to enter bootloader mode.
-- Check detected devices:
-
-```bash
-export PATH="$HOME/.platformio/penv/bin:$PATH"
-pio device list
-```
-
-### Serial monitor shows no output
-
-- Confirm baud is `115200`.
-- Close any other serial monitor using the same port (only one process can lock it).
-- Single-tap RESET after monitor is open to see boot banner.
-- Check port ownership:
-
-```bash
-lsof /dev/cu.usbmodem*
-```
-
-### Monitor connects to Bluetooth port
-
-If no board serial port is detected, PlatformIO may fall back to another port. Ensure the XIAO is connected and enumerated as `/dev/cu.usbmodem*` (macOS), then rerun monitor.
-
-### USB CDC not enumerating after flashing
-
-- Make sure you flashed this project's PlatformIO firmware (not an incompatible Arduino/board config).
-- Avoid duplicate TinyUSB library copies conflicting with the framework.
-- Re-enter bootloader mode and flash again.
-
-## Development Workflow
-
-```bash
-# Build
-pio run
-
-# Upload
-pio run -t upload
 
 # Serial monitor
 pio device monitor -b 115200
-
-# Clean build artifacts
-pio run -t clean
 ```
 
-## Base Check-in
+Other useful envs:
 
-This repository is intentionally a minimal, known-good starting point for Seeed XIAO nRF52840 Sense + PlatformIO + VS Code. Extend from here by adding sensors, BLE, HID, TinyUSB features, or application logic in `src/`.
+```bash
+pio run -e seeed_xiao_nrf52840_sense -t upload          # default IMU probe
+pio run -e seeed_xiao_nrf52840_sense_pdm_spike -t upload # PDM spike
+pio run -e seeed_xiao_nrf52840_sense_qspi_spike_adafruit -t upload
+```
+
+## Mobile App: Run
+
+```bash
+cd /Users/vinayjagtap/Codes/paddle-device/mobile
+flutter pub get
+flutter run
+```
+
+### Mobile flow (main)
+1. Open **Session** tab.
+2. Tap **Connect & Start Session**.
+3. Play (you can turn phone BLE off / move away).
+4. Return and tap **Connect & Sync**.
+5. Wait for sync + analytics processing; report opens from real synced data.
+
+Settings available on Session screen:
+- **IMU+Sound** gating (default ON)
+- **Session duration** (default 120 min)
+
+## Backend: Run
+
+```bash
+cd /Users/vinayjagtap/Codes/paddle-device
+python3 backend/run.py
+```
+
+Default: `http://127.0.0.1:8000`
+
+Endpoints:
+- `GET /health`
+- `POST /v1/ingest/session`
+- `POST /v1/sessions/{device_id}/{session_id}/feedback`
+- `GET /v1/sessions`
+- `GET /v1/sessions/{device_id}/{session_id}`
+
+## Coach Dashboard: Run
+
+```bash
+cd /Users/vinayjagtap/Codes/paddle-device
+python3 backend/coach_dashboard/app.py
+```
+
+Uses backend SQLite DB / real exported data (no synthetic seed data).
+
+## Tests
+
+### Firmware host tests
+```bash
+cd /Users/vinayjagtap/Codes/paddle-device
+./scripts/test_host_cc.sh
+```
+
+### Mobile
+```bash
+cd /Users/vinayjagtap/Codes/paddle-device/mobile
+flutter analyze
+flutter test
+```
+
+### Backend
+```bash
+cd /Users/vinayjagtap/Codes/paddle-device
+python -m unittest discover -s backend/tests -v
+```
+
+## Data / Detection Notes (Current)
+
+- **Shot/event detection is deterministic** (threshold + debounce/cooldown), not ML.
+- **IMU+Sound required by default**:
+  - IMU detects impact candidate.
+  - Mic RMS/peak confirms sound/transient.
+  - If sound is missing (and setting is ON), candidate is suppressed.
+- Metrics/insights are computed from real recorded/synced data and labeled as draft/proxy where appropriate.
+- No HR, no UWB, no stroke-class ML, no ball-outcome truth is fabricated.
+
+## Limitations / Known Gaps
+
+- **Physical validation still required** (real device + phone BLE range/power-cycle behavior).
+- Demo session storage is **RAM-backed**, not QSPI-persistent yet (power loss can lose unsynced session).
+- BLE transfer/sync is **draft/minimal** (simple command/chunk format). May need hardware-specific tuning.
+- Delete-after-sync currently clears demo index/source; persistent flash journaling/GC is a next step.
+- Auto background sync on reconnect is not fully implemented (current flow is one-tap reconnect/sync).
+- No on-device LLM is required for metrics correctness. A small on-device LLM (e.g. Cactus) may be used later only for coaching text summaries from computed metrics (must not invent data).
+
+## Troubleshooting
+
+- **`pio` command run from wrong folder** (`NotPlatformIOProjectError`)
+  - Run PlatformIO commands from repo root: `/Users/vinayjagtap/Codes/paddle-device`
+- **No sessions found after sync**
+  - Ensure session was started/stopped on device, and IMU+Sound events actually occurred.
+  - Try a firmer impact with audible sound; or temporarily disable IMU+Sound for debug.
+- **Android BLE `GATT_ERROR (133)`**
+  - Usually transient; app retries reads. Toggle BLE/reconnect and retry sync.
+- **No analytics after sync**
+  - Ensure you rebuilt/reflashed both firmware and mobile after latest changes.
+
+## Safety / Integrity
+
+- No synthetic/dummy data is used in the real ingestion/analytics path.
+- Unavailable signals remain unavailable (not guessed).
+- Raw audio is not stored or streamed; only derived mic features are used.

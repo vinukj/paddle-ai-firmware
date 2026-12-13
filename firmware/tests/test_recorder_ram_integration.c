@@ -237,8 +237,10 @@ static void test_ram_recorder_sessionfile_e2e(void) {
         ASSERT_EQ_INT(paddle_candidate_event_v0_encode(ev2_enc, &ev2), 0, "re-encode event for CRC check");
         ASSERT_EQ_INT(paddle_candidate_event_v0_verify_crc_placeholder(ev2_enc), 1,
                       "read-back event CRC placeholder verifies (DRAFT/TBD)");
-        ASSERT_TRUE((ev2.quality_flags & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) != 0,
-                    "feature placeholder quality flag present (DRAFT/TBD)");
+        ASSERT_TRUE((ev2.quality_flags & PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER) == 0,
+                    "real extraction: no placeholder quality flag");
+        ASSERT_TRUE(ev2.peak_accel_xyz[2] != 0 || ev2.accel_rms_xyz[2] != 0,
+                    "real extraction: accel z features populated");
     }
 
     /* Read back trailer and verify CRC16 placeholder hook */

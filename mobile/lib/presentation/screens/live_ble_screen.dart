@@ -7,14 +7,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../../analysis/deterministic_metrics.dart';
+import '../../analysis/session_report_builder.dart';
+import '../../api/api_config.dart';
+import '../../api/paddle_api_client.dart';
+import '../../api/paddle_upload_service.dart';
 import '../widgets/metrics_dashboard.dart';
-import '../../data/repositories/in_memory_session_repository.dart';
+import '../../data/repositories/local_session_repository.dart';
 import '../../domain/entities/candidate_event.dart';
 import '../../domain/entities/session.dart';
+import '../../domain/repositories/session_repository.dart';
 import 'session_report_screen.dart';
 
 class LiveBleScreen extends StatefulWidget {
-  const LiveBleScreen({super.key});
+  const LiveBleScreen({super.key, this.sessionRepository});
+
+  /// Real local persistence boundary. Defaults to a file-backed local repository
+  /// (no seeded demo data).
+  final SessionRepository? sessionRepository;
 
   @override
   State<LiveBleScreen> createState() => _LiveBleScreenState();
@@ -23,7 +32,9 @@ class LiveBleScreen extends StatefulWidget {
 class _LiveBleScreenState extends State<LiveBleScreen> {
   static const String targetName = 'PaddleLive';
   static final Guid serviceUuid = Guid('00000001-5044-4c45-8000-000000000000');
-  static final Guid dataCharUuid = Guid('00000005-5044-4c45-8000-000000000000');
+  static final Guid dataCharUuid = Guid('00000007-5044-4c45-8000-000000000000'); // LIVE_STREAM (not session-file DATA_CHUNK)
+
+  late final SessionRepository _sessionRepository;
 
   StreamSubscription<List<ScanResult>>? _scanSub;
   StreamSubscription<BluetoothConnectionState>? _connSub;
@@ -82,6 +93,17 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   final List<CandidateEvent> _recordedEvents = <CandidateEvent>[];
   final List<CandidateEvent> _liveEvents = <CandidateEvent>[]; // rolling live window for metrics
   int _recordSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _sessionRepository = widget.sessionRepository ??
+        LocalSessionRepository(
+          baseDir: Directory(
+            '${Directory.systemTemp.path}/paddle_mobile_local_store/sessions',
+          ),
+        );
+  }
 
   @override
   void dispose() {
@@ -368,6 +390,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
   Future<void> _stopAndOpenReport() async {
     final endedAt = DateTime.now();
     final start = _recordingStartedAt ?? endedAt;
+    final recordedEvents = List<CandidateEvent>.unmodifiable(_recordedEvents);
     final session = Session(
       sessionUuid: _recordingSessionId,
       deviceId: _device?.remoteId.str ?? 'live-device',
@@ -377,32 +400,50 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       startMonoMs: 0,
       endMonoMs: endedAt.difference(start).inMilliseconds,
       wallClockAnchor: start,
-      firmwareVersion: 'live-ble-demo',
+      firmwareVersion: 'live-ble-capture',
       protocolVersion: 'live-v0',
       schemaVersion: 0,
-      eventCount: _recordedEvents.length,
+      eventCount: recordedEvents.length,
       expectedBytes: 0,
-      digest: 'live-local',
-      integrityStatus: 'live_unverified',
+      digest: 'live-local-unverified',
+      integrityStatus: 'live_capture_unverified',
       syncState: SessionSyncState.committed,
-      sensorConfig: const {'source': 'live_ble'},
-      qualitySummary: const {'note': 'Recorded from live BLE stream; DRAFT metrics'},
+      sensorConfig: const {
+        'source': 'live_ble',
+        'capture': 'phone_live_stream',
+      },
+      qualitySummary: {
+        'note':
+            'Recorded from real live BLE stream on phone; metrics are deterministic/proxy and DRAFT (not validated).',
+        'eventCount': recordedEvents.length,
+      },
     );
 
-    // Store in in-memory repo for report builder.
-    final repo = InMemorySessionRepository();
-    await repo.saveCommittedSession(session);
-    await repo.saveCandidateEvents(_recordedEvents);
+    // Persist captured session/events locally through the real repository path.
+    await _sessionRepository.saveCommittedSession(session);
+    await _sessionRepository.saveCandidateEvents(recordedEvents);
 
     setState(() {
       _recording = false;
     });
 
+    // Best-effort real upload to backend (no fake data). Safe if server is down.
+    try {
+      final report = await SessionReportBuilder(sessionRepository: _sessionRepository).build(session.sessionUuid);
+      if (report != null) {
+        final upload = PaddleUploadService(
+          client: PaddleApiClient(config: const PaddleApiConfig(baseUrl: 'http://127.0.0.1:8000')),
+        );
+        await upload.uploadSessionSummary(report, events: recordedEvents);
+        upload.client.close();
+      }
+    } catch (_) {}
+
     if (!mounted) return;
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => SessionReportScreen(
         sessionUuid: session.sessionUuid,
-        sessionRepository: repo,
+        sessionRepository: _sessionRepository,
         title: 'Live Session Report',
       ),
     ));

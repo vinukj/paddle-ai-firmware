@@ -63,6 +63,12 @@ void paddle_recorder_set_output_meta(paddle_recorder_t *rec, uint8_t schema_vers
     rec->output.feature_algo_version = feature_algo_version;
 }
 
+void paddle_recorder_set_mic_features(paddle_recorder_t *rec,
+                                      const paddle_recorder_mic_features_t *mic) {
+    if (rec == NULL || mic == NULL) return;
+    rec->mic_features = *mic;
+}
+
 void paddle_recorder_reset(paddle_recorder_t *rec) {
     if (rec == NULL || !rec->initialized) return;
     paddle_ring_buffer_reset(&rec->ring);
@@ -72,6 +78,7 @@ void paddle_recorder_reset(paddle_recorder_t *rec) {
     rec->events_produced = 0;
     rec->events_appended = 0;
     memset(&rec->last_event, 0, sizeof(rec->last_event));
+    memset(&rec->last_features, 0, sizeof(rec->last_features));
 }
 
 void paddle_recorder_build_event(const paddle_recorder_t *rec,
@@ -178,23 +185,50 @@ paddle_recorder_status_t paddle_recorder_feed_sample(paddle_recorder_t *rec,
     fw.end_timestamp_us = window.end_timestamp_us;
     fw.samples = window_samples;
     fw.sample_count = window_count;
+    /* Real derived mic impact features (no raw audio). */
+    if (rec->mic_features.valid) {
+        fw.audio_features_valid = true;
+        fw.audio_envelope_peak_raw = rec->mic_features.envelope_peak_raw;
+        fw.audio_transient_energy_raw = rec->mic_features.transient_energy_raw;
+        fw.audio_imu_offset_ms = rec->mic_features.imu_offset_ms;
+        fw.post_transient_ringdown_raw = rec->mic_features.post_transient_ringdown_raw;
+        fw.pre_event_noise_raw = rec->mic_features.pre_event_noise_raw;
+    }
 
-    /* 4) Extract features (PLACEHOLDER: returns NOT_IMPLEMENTED by design). */
+    /* 4) Extract real deterministic features from the window samples. */
     paddle_candidate_features_t features;
     paddle_feature_status_t feat_st = paddle_feature_window_extract(&fw, &features);
     if (feat_st == PADDLE_FEATURE_STATUS_INVALID_ARG) {
         return PADDLE_RECORDER_ERR_INVALID;
     }
-    /* TBD: when real extraction lands, handle INSUFFICIENT_SAMPLES as quality flag. */
+    /* If extraction cannot compute (insufficient/legacy not-implemented), keep
+     * zeroed features but mark placeholder quality flag explicitly (no fake values). */
     if (feat_st == PADDLE_FEATURE_STATUS_NOT_IMPLEMENTED ||
         feat_st == PADDLE_FEATURE_STATUS_INSUFFICIENT_SAMPLES) {
-        /* DRAFT: keep placeholder/sentinel features, mark quality flag. */
         features.quality_flags |= PADDLE_RECORDER_QF_FEATURE_PLACEHOLDER;
+    }
+
+    /* Detect window truncation: requested pre/post samples not fully present. */
+    {
+        const paddle_candidate_detector_config_t *dcfg = &rec->detector.config;
+        uint32_t want_pre = dcfg->pre_trigger_samples;
+        uint32_t want_post = dcfg->post_trigger_samples;
+        uint32_t have_pre = (window.trigger_seq >= window.start_seq) ? (window.trigger_seq - window.start_seq) : 0;
+        uint32_t have_post = (window.end_seq >= window.trigger_seq) ? (window.end_seq - window.trigger_seq) : 0;
+        bool missing_pre = want_pre > 0 && have_pre < want_pre;
+        bool missing_post = want_post > 0 && have_post < want_post;
+        bool missing_samples = (window_count == 0) ||
+            (window_samples[0].seq > window.start_seq) ||
+            (window_samples[window_count - 1].seq < window.end_seq);
+        if (missing_pre || missing_post || missing_samples) {
+            features.quality_flags |= PADDLE_FEATURE_QF_WINDOW_TRUNCATED;
+        }
     }
 
     /* 5) Map to draft candidate_event_v0_t (CRC placeholder via codec on append/encode). */
     paddle_candidate_event_v0_t ev;
     paddle_recorder_build_event(rec, &window, &features, &ev);
+    rec->last_features = features;
     rec->last_event = ev;
     rec->has_last_event = true;
     rec->events_produced++;

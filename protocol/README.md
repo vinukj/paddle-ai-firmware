@@ -4,6 +4,14 @@ Shared contract for firmware, mobile, and tooling. This directory is the **sourc
 
 **Status:** Draft until reviewed. Derived from `docs/paddle.md` §5, §6, §10A, §11 and `docs/plans/firmware-phase0-1-plan.md` Phase 1.
 
+## Real data path vs mock/demo scaffolding (must read)
+
+- **Real device data path (real ingestion/analytics source):** device-persisted `session_file_v0` bytes (`session_header_v0` + `candidate_event_v0` records + checkpoint + `session_trailer_v0`) with explicit LE encoding and CRC/digest verification. Only real device-captured records may flow through this path.
+- **Mock/demo transport scaffolding:** debug/demo paths (e.g. mobile `FakeBleGattClient` using draft session-file golden bytes; live BLE demo type1/type2 notify packets in `src/ble_gatt_demo.cpp`) are for UI/bring-up only. They are not the real ingestion path and must not be treated as analytics truth.
+- **No synthetic/dummy data in real ingestion path.** Synthetic fixtures in `protocol/golden/` are parity/test vectors only and are not real user sessions.
+
+See `docs/protocol/data-contracts-v0.md` for the full audit/byte-layout contract map and known mismatches.
+
 ## Contract rules
 
 - **No native struct dumps.** Do not write C/C++ structs directly for wire/storage formats. Padding, alignment, ABI, and compiler differences can silently break compatibility.

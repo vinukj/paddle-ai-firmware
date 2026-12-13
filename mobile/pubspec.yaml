@@ -16,6 +16,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   flutter_blue_plus: ^2.3.16
   google_fonts: ^9.0.0
+  http: ^1.2.2
 
   # --- BLE (SELECT AFTER PHYSICAL ANDROID+iOS SPIKE; do not lock yet) ---
   # Candidates to evaluate:

@@ -1,9 +1,12 @@
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
-import '../../data/repositories/in_memory_session_repository.dart';
-import '../../data/repositories/in_memory_sync_artifact_repository.dart';
+import '../../data/repositories/local_session_repository.dart';
+import '../../data/repositories/local_sync_artifact_repository.dart';
+import '../../sync/ble_gatt_transport_adapter.dart';
+import '../../sync/flutter_blue_plus_gatt_client.dart';
 import '../../domain/entities/raw_sync_artifact.dart';
 import '../../domain/entities/session.dart';
 import '../../domain/repositories/session_repository.dart';
@@ -14,12 +17,12 @@ import '../../sync/sync_transport.dart';
 import 'session_detail_screen.dart';
 import 'session_report_screen.dart';
 
-/// Sync Center skeleton (§7, §6).
+/// Sync Center (§7, §6).
 ///
-/// Lists device sessions and sync/commit states. Backed by repository
-/// boundaries. Sync actions are wired through [SessionSyncOrchestrator] and
-/// [SyncTransport] dependencies for a local demo/stub flow; UI does not drive
-/// raw GATT operations directly.
+/// Lists device sessions and sync/commit states from real local repository
+/// boundaries. No seeded/demo data in the default app path.
+/// Sync actions are wired through [SessionSyncOrchestrator] and
+/// [SyncTransport] only when real/injected dependencies are provided.
 class SyncCenterScreen extends StatefulWidget {
   const SyncCenterScreen({
     super.key,
@@ -31,30 +34,25 @@ class SyncCenterScreen extends StatefulWidget {
     this.title = 'Sync Center',
   });
 
-  /// Persistence boundary used by this screen. Defaults to an in-memory
-  /// repository seeded with sample sessions for skeleton/demo use.
+  /// Persistence boundary used by this screen. Defaults to a local file-backed
+  /// repository (real persisted state, no seeded demo data).
   final SessionRepository? sessionRepository;
 
-  /// Raw sync artifact persistence boundary. Defaults to an in-memory fake
-  /// for skeleton/demo use when the screen owns orchestration.
+  /// Raw sync artifact persistence boundary. Defaults to a local file-backed
+  /// repository (real persisted state, no seeded demo data).
   final SyncArtifactRepository? syncArtifactRepository;
 
   /// Optional injected orchestrator. When provided, it is used for sync actions.
   final SessionSyncOrchestrator? syncOrchestrator;
 
-  /// Optional injected transport. Used to build a demo orchestrator when
+  /// Optional injected transport. Used to build an orchestrator when
   /// [syncOrchestrator] is not provided.
   final SyncTransport? syncTransport;
 
-  /// Device ID used for demo/injected sync orchestration.
+  /// Device ID used for sync orchestration.
   final String syncDeviceId;
 
   final String title;
-
-  @visibleForTesting
-  static Future<void> seedDemoSessions(SessionRepository repository) {
-    return _seedDemoSessions(repository);
-  }
 
   @override
   State<SyncCenterScreen> createState() => _SyncCenterScreenState();
@@ -80,9 +78,16 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
   @override
   void initState() {
     super.initState();
-    _repository = widget.sessionRepository ?? InMemorySessionRepository();
-    _artifactRepository =
-        widget.syncArtifactRepository ?? InMemorySyncArtifactRepository();
+    final defaultBase =
+        Directory('${Directory.systemTemp.path}/paddle_mobile_local_store');
+    _repository = widget.sessionRepository ??
+        LocalSessionRepository(
+          baseDir: Directory('${defaultBase.path}/sessions'),
+        );
+    _artifactRepository = widget.syncArtifactRepository ??
+        LocalSyncArtifactRepository(
+          baseDir: Directory('${defaultBase.path}/artifacts'),
+        );
     _configureSyncDependencies();
     _dataFuture = _loadData();
   }
@@ -94,22 +99,8 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
       return;
     }
 
-    // Default demo flow: wire mock transport + orchestrator behind injected
-    // repository boundaries. Injected-repo tests keep stub behavior unless
-    // they explicitly provide sync dependencies.
-    if (widget.sessionRepository == null) {
-      final transport = widget.syncTransport ??
-          MockSyncTransport(deviceId: widget.syncDeviceId);
-      _transport = transport;
-      _orchestrator = SessionSyncOrchestrator(
-        deviceId: widget.syncDeviceId,
-        transport: transport,
-        repository: _repository,
-        artifactRepository: _artifactRepository,
-      );
-      return;
-    }
-
+    // No mock/demo transport in the default app path. Wire orchestrator only
+    // when a real or explicitly injected transport is provided.
     if (widget.syncTransport != null) {
       _transport = widget.syncTransport;
       _orchestrator = SessionSyncOrchestrator(
@@ -122,48 +113,12 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
   }
 
   Future<_SyncCenterData> _loadData() async {
-    if (widget.sessionRepository == null) {
-      await _seedDemoSessions(_repository);
-      _seedDemoTransport();
-      await _seedDemoArtifacts();
-    }
     final sessions = await _repository.listSessions();
     final artifacts = await _artifactRepository.listArtifacts();
     final artifactsBySession = <String, RawSyncArtifact>{
       for (final artifact in artifacts) artifact.sessionUuid: artifact,
     };
     return (sessions: sessions, artifactsBySession: artifactsBySession);
-  }
-
-  Future<void> _seedDemoArtifacts() async {
-    final existing = await _artifactRepository.getArtifact('session-001');
-    if (existing != null) return;
-    await _artifactRepository.saveArtifact(
-      RawSyncArtifact(
-        sessionUuid: 'session-001',
-        pathOrBlobRef: 'demo/session-001.bin',
-        byteLength: 4096,
-        contentDigest: 'sha256:demo-001',
-        verifiedAt: DateTime.utc(2026, 1, 1),
-        committedAt: DateTime.utc(2026, 1, 1, 0, 1),
-      ),
-    );
-  }
-
-  void _seedDemoTransport() {
-    final transport = _transport;
-    if (transport is! MockSyncTransport) return;
-    // Local demo: session-002 has transferable artifact chunks; session-001 is
-    // already committed.
-    if (transport.chunksForSession('session-002').isEmpty) {
-      transport.setSessionArtifactAsChunks(
-        'session-002',
-        artifactBytes: Uint8List.fromList(
-          List<int>.generate(192, (i) => i % 256),
-        ),
-        chunkSize: 64,
-      );
-    }
   }
 
   Future<void> _refresh() async {
@@ -243,7 +198,66 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
     });
   }
 
-  Future<void> _runDemoSync(Session session) async {
+  String _bleSyncStatus = 'No real BLE sync connected.';
+  bool _bleBusy = false;
+
+  Future<void> _connectAndSyncRealDevice() async {
+    if (_bleBusy) return;
+    setState(() { _bleBusy = true; _bleSyncStatus = 'Scanning for PaddleLive...'; _syncStatus = _bleSyncStatus; });
+    BluetoothDevice? found;
+    try {
+      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
+      final results = await FlutterBluePlus.scanResults.firstWhere(
+        (r) => r.any((x) => x.device.platformName == 'PaddleLive' || x.advertisementData.advName == 'PaddleLive' || x.advertisementData.serviceUuids.contains(Guid('00000001-5044-4c45-8000-000000000000'))),
+        orElse: () => <ScanResult>[],
+      );
+      for (final r in results) {
+        final name = r.device.platformName.isNotEmpty ? r.device.platformName : r.advertisementData.advName;
+        if (name == 'PaddleLive' || r.advertisementData.serviceUuids.contains(Guid('00000001-5044-4c45-8000-000000000000'))) { found = r.device; break; }
+      }
+      await FlutterBluePlus.stopScan();
+      if (found == null) {
+        setState(() { _bleSyncStatus = 'No PaddleLive device found (real BLE scan).'; _syncStatus=_bleSyncStatus; _bleBusy = false; });
+        return;
+      }
+      setState(() { _bleSyncStatus = 'Connecting to ${found!.platformName}...'; _syncStatus=_bleSyncStatus; });
+      await found.connect(timeout: const Duration(seconds: 10), license: License.free, autoConnect: false);
+      final gatt = FlutterBluePlusGattClient(device: found);
+      final transport = BleGattTransportAdapter(gattClient: gatt);
+      final deviceId = found.remoteId.str;
+      setState(() {
+        _transport = transport;
+        _orchestrator = SessionSyncOrchestrator(deviceId: deviceId, transport: transport, repository: _repository, artifactRepository: _artifactRepository);
+        _bleSyncStatus = 'Connected to $deviceId. Listing remote sessions...';
+        _syncStatus = _bleSyncStatus;
+      });
+      final remoteIds = await transport.listRemoteSessionIds(deviceId: deviceId);
+      if (remoteIds.isEmpty) {
+        setState(() { _bleSyncStatus = 'Connected, but no real session index entries found on device.'; _syncStatus=_bleSyncStatus; _bleBusy = false; });
+        return;
+      }
+      for (final sid in remoteIds) {
+        setState(() { _bleSyncStatus = 'Syncing real session $sid...'; _syncStatus=_bleSyncStatus; });
+        // create a minimal local session record if missing
+        final existing = await _repository.getSession(sid);
+        final session = existing ?? Session(
+          sessionUuid: sid, deviceId: deviceId, playerId: 'local-player', setupId: 'ble-sync', sport: 'paddle',
+          startMonoMs: 0, endMonoMs: 0, firmwareVersion: 'unknown', protocolVersion: 'v0-draft', schemaVersion: 0,
+          eventCount: 0, expectedBytes: 0, digest: '', integrityStatus: 'unverified', syncState: SessionSyncState.discovered,
+        );
+        if (existing == null) await _repository.saveCommittedSession(session);
+        await _runSync(session);
+      }
+      setState(() { _bleSyncStatus = 'Real BLE sync finished for ${remoteIds.length} session(s).'; _syncStatus=_bleSyncStatus; });
+    } catch (e) {
+      setState(() { _bleSyncStatus = 'Real BLE sync error: $e'; _syncStatus=_bleSyncStatus; });
+    } finally {
+      setState(() { _bleBusy = false; });
+      await _refresh();
+    }
+  }
+
+  Future<void> _runSync(Session session) async {
     final orchestrator = _orchestrator;
     final transport = _transport;
     if (orchestrator == null || transport == null) return;
@@ -255,23 +269,17 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
       _syncStatus = 'Syncing ${session.sessionUuid}...';
     });
     try {
-      final chunks = transport is MockSyncTransport
-          ? transport.chunksForSession(session.sessionUuid)
-          : const <dynamic>[];
-      final totalChunks = chunks.isNotEmpty ? chunks.length : 1;
-      if (transport is MockSyncTransport &&
-          transport.chunksForSession(session.sessionUuid).isEmpty) {
-        transport.setSessionArtifactAsChunks(
-          session.sessionUuid,
-          artifactBytes: Uint8List.fromList(
-            List<int>.generate(128, (i) => (i * 7) % 256),
-          ),
-          chunkSize: 64,
-        );
-      }
+      // For real BLE transports chunk count is discovered during transfer;
+      // use a generous upper bound and let transport report last chunk.
       final effectiveTotalChunks = transport is MockSyncTransport
           ? transport.chunksForSession(session.sessionUuid).length
-          : totalChunks;
+          : 256;
+      if (effectiveTotalChunks <= 0) {
+        throw StateError(
+          'No transferable chunks available for ${session.sessionUuid}. '
+          'Real BLE session-file transfer must provide chunk data.',
+        );
+      }
 
       // Reset orchestrator for a fresh demo run when it is already terminal.
       if (orchestrator.stateMachine.state == SyncState.deleted ||
@@ -298,19 +306,6 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         await activeOrchestrator.acknowledgeCommitted(session.sessionUuid);
       }
       _syncedSessionId = session.sessionUuid;
-
-      // Auto-cleanup after successful sync: delete device copy, then clear local raw artifact
-      // so the next session starts clean (as requested). Device delete is only after ACK.
-      if (activeOrchestrator.stateMachine.state == SyncState.synced) {
-        try {
-          await activeOrchestrator.deleteDeviceCopyAfterSync(session.sessionUuid);
-        } catch (_) {
-          // best-effort in demo; state remains synced if delete not possible
-        }
-        try {
-          await _artifactRepository.deleteArtifact(session.sessionUuid);
-        } catch (_) {}
-      }
 
       final committed = Session(
         sessionUuid: session.sessionUuid,
@@ -370,6 +365,12 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
         title: Text(widget.title),
         actions: [
           IconButton(
+            key: const Key('sync-center-ble-connect'),
+            onPressed: (_syncInProgress || _bleBusy) ? null : _connectAndSyncRealDevice,
+            icon: const Icon(Icons.bluetooth_searching),
+            tooltip: 'Connect & sync real BLE device',
+          ),
+          IconButton(
             onPressed: _syncInProgress ? null : _refresh,
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh sessions',
@@ -395,8 +396,24 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
           final artifactsBySession =
               data?.artifactsBySession ?? const <String, RawSyncArtifact>{};
           if (sessions.isEmpty) {
-            return const Center(
-              child: Text('No sessions found. Sync from a paired device.'),
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                const _SyncCenterNotice(),
+                const SizedBox(height: 12),
+                Card(child: ListTile(
+                  leading: const Icon(Icons.bluetooth_searching),
+                  title: const Text('Connect & sync real BLE device'),
+                  subtitle: Text(_bleSyncStatus),
+                  onTap: (_syncInProgress || _bleBusy) ? null : _connectAndSyncRealDevice,
+                )),
+                if (_syncStatus != null) ...[
+                  const SizedBox(height: 12),
+                  _SyncStatusCard(status: _syncStatus!, isFailure: _failedSessionId != null, failureMessage: _failureMessage),
+                ],
+                const SizedBox(height: 24),
+                const Center(child: Text('No local sessions yet. Capture live or sync from device.')),
+              ],
             );
           }
           return ListView.separated(
@@ -406,7 +423,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
             itemBuilder: (context, index) {
               var cursor = 0;
               if (index == cursor) {
-                return _SyncCenterNotice(syncStatus: _syncStatus);
+                return const _SyncCenterNotice();
               }
               cursor++;
               if (_syncStatus != null) {
@@ -423,7 +440,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                     failureMessage: _failureMessage,
                     onRetry: failedSession == null || _syncInProgress
                         ? null
-                        : () => _runDemoSync(failedSession),
+                        : () => _runSync(failedSession),
                   );
                 }
                 cursor++;
@@ -448,7 +465,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
                 canDeleteLocalArtifact: !_syncInProgress &&
                     artifact != null &&
                     canCleanupLocalSyncArtifact(session.syncState),
-                onSync: () => _runDemoSync(session),
+                onSync: () => _runSync(session),
                 onViewDetails: () {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -539,9 +556,7 @@ class _SyncCenterScreenState extends State<SyncCenterScreen> {
 }
 
 class _SyncCenterNotice extends StatelessWidget {
-  const _SyncCenterNotice({this.syncStatus});
-
-  final String? syncStatus;
+  const _SyncCenterNotice();
 
   @override
   Widget build(BuildContext context) {
@@ -549,9 +564,8 @@ class _SyncCenterNotice extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Text(
-          'States shown distinctly: transferred, verified, committed, deleted. '
-          'Device copy can be deleted only after verified durable commit and ACK.'
-          '${syncStatus == null ? '' : ' Demo sync is wired through injected dependencies.'}',
+          'Real local state (no demo seeding). '
+          'Device copy can be deleted only after verified durable commit and ACK.',
           style: Theme.of(context).textTheme.bodyMedium,
         ),
       ),
@@ -835,51 +849,5 @@ class _LabelValue extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 4),
       child: Text('$label: $value'),
     );
-  }
-}
-
-Future<void> _seedDemoSessions(SessionRepository repository) async {
-  final existing = await repository.listSessions();
-  if (existing.isNotEmpty) return;
-
-  const sessions = <Session>[
-    Session(
-      sessionUuid: 'session-001',
-      deviceId: 'paddle-dev-001',
-      playerId: 'player-local',
-      setupId: 'setup-default',
-      sport: 'padel',
-      startMonoMs: 10000,
-      endMonoMs: 70000,
-      firmwareVersion: '0.1.0',
-      protocolVersion: 'v0-draft',
-      schemaVersion: 0,
-      eventCount: 24,
-      expectedBytes: 4096,
-      digest: 'sha256:demo-001',
-      integrityStatus: 'verified',
-      syncState: SessionSyncState.committed,
-    ),
-    Session(
-      sessionUuid: 'session-002',
-      deviceId: 'paddle-dev-001',
-      playerId: 'player-local',
-      setupId: 'setup-default',
-      sport: 'padel',
-      startMonoMs: 80000,
-      endMonoMs: 120000,
-      firmwareVersion: '0.1.0',
-      protocolVersion: 'v0-draft',
-      schemaVersion: 0,
-      eventCount: 18,
-      expectedBytes: 3072,
-      digest: 'sha256:demo-002',
-      integrityStatus: 'transferred',
-      syncState: SessionSyncState.transferred,
-    ),
-  ];
-
-  for (final session in sessions) {
-    await repository.saveCommittedSession(session);
   }
 }

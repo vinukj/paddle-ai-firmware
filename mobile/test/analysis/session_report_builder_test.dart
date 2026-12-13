@@ -109,17 +109,22 @@ void main() {
       expect(report, isNotNull);
       expect(report!.metrics, isNotEmpty);
       for (final metric in report.metrics) {
-        expect(metric.evidenceClass, EvidenceClass.measured);
-        expect(metric.formulaOrModelVersion, 'session-report-skeleton-v1');
+        expect(
+          metric.evidenceClass,
+          anyOf(EvidenceClass.measured, EvidenceClass.proxy),
+        );
+        expect(metric.formulaOrModelVersion, isNotEmpty);
         expect(metric.denominator, 2);
         expect(metric.sampleCount, lessThanOrEqualTo(metric.denominator));
       }
       expect(
         report.metrics.map((m) => m.metricName),
         containsAll(<String>[
-          'Candidate events',
-          'CRC-OK events',
+          'Candidate events (ball-hit candidates)',
+          'Accepted (CRC OK) events',
           'Quality-flagged events',
+          'Avg peak acceleration',
+          'Avg motion intensity (proxy)',
         ]),
       );
     });

@@ -802,10 +802,33 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
         st = PADDLE_BLE_GATT_STATUS_OK;
     } else if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_STATUS_ERROR)) {
         st = serialize_status_draft(scratch, sizeof(scratch), &value_len, &g_ble.transfer_status, g_ble.last_error);
-    } else if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL) ||
-               uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_DATA_CHUNK)) {
-        // Write/notify-oriented characteristics: read not supported in this draft stub.
+    } else if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL)) {
+        // Write/notify-oriented characteristic: read not supported in this draft stub.
         return PADDLE_BLE_GATT_STATUS_NOT_PERMITTED;
+    } else if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_DATA_CHUNK)) {
+        // DRAFT real-data path: serve current requested session chunk bytes.
+        // Format: [ver=u8][flags=u8][chunk_index=u16le][offset=u32le][payload_len=u16le][crc16=u16le][payload...]
+        if (g_transfer_source.kind == PADDLE_BLE_TRANSFER_SOURCE_NONE || g_transfer_source.data == NULL) {
+            return PADDLE_BLE_GATT_STATUS_BUSY;
+        }
+        uint32_t offset = g_ble.transfer_status.resume_cursor;
+        uint16_t max_payload = paddle_ble_gatt_max_notify_payload();
+        if (max_payload > 180u) max_payload = 180u; // keep room for header in one read
+        if (offset > g_transfer_source.len) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+        uint32_t remaining = g_transfer_source.len - offset;
+        uint16_t payload_len = (remaining < max_payload) ? (uint16_t)remaining : max_payload;
+        uint8_t *p = scratch;
+        p[0] = 0; // ver
+        p[1] = (remaining <= payload_len) ? 0x01 : 0x00; // is_last flag
+        put_u16_le(p + 2, (uint16_t)(g_ble.transfer_status.next_chunk_index));
+        put_u32_le(p + 4, offset);
+        put_u16_le(p + 8, payload_len);
+        put_u16_le(p + 10, 0); // crc TBD
+        if (payload_len > 0) {
+            memcpy(p + 12, g_transfer_source.data + offset, payload_len);
+        }
+        value_len = (size_t)12 + (size_t)payload_len;
+        st = PADDLE_BLE_GATT_STATUS_OK;
     } else {
         return PADDLE_BLE_GATT_STATUS_NOT_FOUND;
     }
@@ -876,6 +899,10 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_notify(const char *char_uuid,
     return PADDLE_BLE_GATT_STATUS_OK;
 }
 
+static bool session_id_eq(const uint8_t a[PADDLE_BLE_SESSION_ID_LEN],
+                          const uint8_t b[PADDLE_BLE_SESSION_ID_LEN]);
+static uint16_t clamp_chunk_size(uint16_t requested);
+
 paddle_ble_gatt_status_t paddle_ble_gatt_handle_write(const char *char_uuid,
                                                       const uint8_t *payload,
                                                       size_t payload_len) {
@@ -890,6 +917,71 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_write(const char *char_uuid,
     if (payload_len > PADDLE_BLE_TRANSFER_CTRL_MAX_PAYLOAD) {
         g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
         return PADDLE_BLE_GATT_STATUS_NO_MEM;
+    }
+
+    // Simple mobile client format (32 bytes): [op:u8][flags:u8][chunk_index:u16][offset:u32][len:u16][resume:u16][session_id:16]
+    // This is a real-data path for store-and-forward sync.
+    if (payload_len == 32u) {
+        uint8_t op = payload[0];
+        uint16_t chunk_index = get_u16_le(payload + 2);
+        uint32_t offset = get_u32_le(payload + 4);
+        uint16_t len = get_u16_le(payload + 8);
+        const uint8_t *sid = payload + 12;
+        if (op == 1 || op == 2) { // requestRange/resume
+            // select session if needed
+            if (!g_ble.transfer_status.session_selected || !session_id_eq(g_ble.transfer_status.selected_session_id, sid)) {
+                paddle_ble_session_index_entry_t e;
+                if (paddle_ble_session_index_find_entry(sid, &e) == 0) {
+                    g_ble.transfer_status.expected_bytes = e.byte_length;
+                }
+                memcpy(g_ble.transfer_status.selected_session_id, sid, PADDLE_BLE_SESSION_ID_LEN);
+                g_ble.transfer_status.session_selected = true;
+                g_ble.transfer_status.transferred_bytes = 0;
+                g_ble.transfer_status.phone_commit_acked = false;
+                g_ble.transfer_status.delete_requested = false;
+                g_ble.transfer_status.deleted = false;
+            }
+            g_ble.transfer_status.next_chunk_index = chunk_index;
+            g_ble.transfer_status.resume_cursor = offset;
+            if (len > 0) g_ble.transfer_status.effective_chunk_size = clamp_chunk_size(len);
+            g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_TRANSFERRING;
+            g_ble.last_error = PADDLE_BLE_ERR_NONE;
+            return PADDLE_BLE_GATT_STATUS_OK;
+        } else if (op == 5) { // commit ack
+            if (g_ble.transfer_status.session_selected && session_id_eq(g_ble.transfer_status.selected_session_id, sid)) {
+                g_ble.transfer_status.phone_commit_acked = true;
+                g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_COMPLETE;
+                g_ble.transfer_status.last_error = PADDLE_BLE_ERR_NONE;
+                return PADDLE_BLE_GATT_STATUS_OK;
+            }
+            g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+            return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+        } else if (op == 6) { // delete
+            if (g_ble.transfer_status.session_selected && session_id_eq(g_ble.transfer_status.selected_session_id, sid) && g_ble.transfer_status.phone_commit_acked) {
+                g_ble.transfer_status.delete_requested = true;
+                g_ble.transfer_status.deleted = true;
+                g_ble.transfer_status.sync_state = PADDLE_BLE_SYNC_COMPLETE;
+                /* Draft single-session behavior: remove from index so phone won't re-sync. */
+                g_ble.session_index.total_sessions = 0;
+                g_ble.session_index.oldest_index = 0;
+                memset(&g_ble.session_index.entries[0], 0, sizeof(g_ble.session_index.entries[0]));
+                g_transfer_source.kind = PADDLE_BLE_TRANSFER_SOURCE_NONE;
+                g_transfer_source.data = NULL;
+                g_transfer_source.len = 0;
+                g_ble.last_error = PADDLE_BLE_ERR_NONE;
+                return PADDLE_BLE_GATT_STATUS_OK;
+            }
+            g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+            return PADDLE_BLE_GATT_STATUS_NOT_PERMITTED;
+        } else if (op == 0x10) { // START SESSION (real device command)
+            g_ble.last_error = PADDLE_BLE_ERR_NONE;
+            return PADDLE_BLE_GATT_STATUS_OK; // handled by app-level hook
+        } else if (op == 0x11) { // STOP SESSION
+            g_ble.last_error = PADDLE_BLE_ERR_NONE;
+            return PADDLE_BLE_GATT_STATUS_OK; // handled by app-level hook
+        }
+        g_ble.last_error = PADDLE_BLE_ERR_INVALID_REQUEST;
+        return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     }
 
     // DRAFT/TBD: decode full transfer control request when payload matches draft layout.

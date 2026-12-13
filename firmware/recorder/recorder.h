@@ -62,6 +62,17 @@ typedef struct {
     uint8_t schema_version;
 } paddle_recorder_output_t;
 
+/* Real derived mic impact features (NO raw audio). Snapshot applied to next
+ * extracted candidate window; caller updates from real PDM feature computation. */
+typedef struct {
+    bool valid;
+    uint16_t envelope_peak_raw;
+    uint16_t transient_energy_raw;
+    int16_t imu_offset_ms;
+    uint16_t post_transient_ringdown_raw;
+    uint16_t pre_event_noise_raw;
+} paddle_recorder_mic_features_t;
+
 typedef struct {
     /* Ring buffer backing storage (caller-owned in struct, host-testable RAM). */
     paddle_imu_sample_t ring_storage[PADDLE_RECORDER_MAX_RING_SAMPLES];
@@ -73,13 +84,17 @@ typedef struct {
     /* Output config/sink. */
     paddle_recorder_output_t output;
 
+    /* Real mic-derived impact features (no raw audio), applied to next window. */
+    paddle_recorder_mic_features_t mic_features;
+
     /* Runtime state (draft). */
     bool initialized;
     bool detector_configured;
     uint32_t next_event_sequence; /* TBD: session/event sequencing policy */
 
-    /* Last event produced (for host tests/inspection). */
+    /* Last event/features produced (for host tests/inspection/BLE summary). */
     paddle_candidate_event_v0_t last_event;
+    paddle_candidate_features_t last_features;
     bool has_last_event;
     uint32_t events_produced;
     uint32_t events_appended;
@@ -98,6 +113,10 @@ void paddle_recorder_set_session_file(paddle_recorder_t *rec, paddle_session_fil
 /* Set draft metadata used when building candidate_event_v0_t (TBD). */
 void paddle_recorder_set_output_meta(paddle_recorder_t *rec, uint8_t schema_version,
                                      uint16_t feature_algo_version);
+
+/* Set real derived mic impact features (NO raw audio). Snapshot is copied. */
+void paddle_recorder_set_mic_features(paddle_recorder_t *rec,
+                                      const paddle_recorder_mic_features_t *mic);
 
 /* Reset runtime state (keeps config and sink). */
 void paddle_recorder_reset(paddle_recorder_t *rec);

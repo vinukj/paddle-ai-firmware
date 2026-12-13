@@ -5,6 +5,12 @@
 **Scope:** `firmware/ble/`  
 **References:** `docs/paddle.md` §6 (BLE protocol and loss-safe sync), §5, §10; `docs/plans/firmware-phase0-1-plan.md` Phase 0 BLE/concurrency spike and Phase 2 awareness.
 
+## Real data path vs demo/scaffolding (READ FIRST)
+
+- **Real device data path (target ingestion/analytics):** on-device session persistence as framed `session_file_v0` bytes (`session_header_v0` + `candidate_event_v0` records + checkpoint + `session_trailer_v0`) synced/decoded with integrity checks. This is the only path that may feed real analytics. **No synthetic/dummy data is allowed in real ingestion path.** See [`../protocol/data-contracts-v0.md`](../protocol/data-contracts-v0.md).
+- **Mock/demo transport scaffolding:** (a) mobile debug sync demo uses `FakeBleGattClient` + draft session-file golden bytes (UI/orchestration only, not physical BLE/real data); (b) `src/ble_gatt_demo.cpp` live notify stream emits fixed 20-byte type 1/2 packets on the DATA_CHUNK characteristic for bring-up UI (no CRC/version/session identity; not durable ingestion). Do not treat demo packets as session-file sync or analytics truth.
+- **Contract collision to resolve before freeze:** the demo live stream reuses `PADDLE_BLE_UUID_CHAR_DATA_CHUNK` for type 1/2 telemetry while this stub reserves DATA_CHUNK for draft session-file chunk transfer. Same UUID, incompatible payload contract (DRAFT/TBD).
+
 ## Files
 
 - `firmware/ble/ble_gatt.h` — draft GATT UUID placeholders, GATT service/characteristic descriptor placeholders, device info skeleton, session index entry/query/page structs, transfer/status enums, draft session index serialization/deserialization placeholders, DRAFT/TBD Phase 2 transfer control/data chunk request-response structures + validation helpers, DRAFT/TBD transfer source kind metadata (`RAM`/`session_file`), and DRAFT/TBD helper to populate a session index entry from `session_file`/recorder metadata (RAM-backed).
@@ -21,6 +27,48 @@
 - `firmware/tests/test_ble_session_index_from_session_file.c` — host cc smoke tests for DRAFT/TBD BLE session index population from session_file/recorder metadata (RAM-backed): bounds/invalid args, header/info/trailer mapping, and bounded upsert into BLE service snapshot.
 - `firmware/tests/test_ble_session_index_paging.c` — host cc smoke tests for DRAFT/TBD session index paging over the in-RAM snapshot: bounds/invalid args, offset/entry_count/has_more behavior, and include_synced filtering semantics.
 - `firmware/tests/test_ble_session_index_find.c` — host cc smoke tests for DRAFT/TBD session index lookup by `session_id` in the in-RAM BLE service snapshot (bounds-checked; invalid args/uninitialized/zero-id/not-found/found-copy cases).
+
+## Live demo BLE notify packets (DRAFT demo transport scaffolding, NOT session sync)
+
+Grounded in `src/ble_gatt_demo.cpp` (device emitter) and `mobile/lib/presentation/screens/live_ble_screen.dart` (consumer). These packets are **not** `session_file_v0` frames/chunks and have **no CRC, no schema version, no device/session identity, no dedupe cursor**. Best-effort telemetry only; no synthetic/dummy data is injected into real ingestion path by this contract.
+
+- Characteristic: `PADDLE_BLE_UUID_CHAR_DATA_CHUNK` (`00000005-5044-4c45-8000-000000000000`) notify, fixed 20-byte payload.
+- Endianness: little-endian.
+
+### Type 1 — live IMU + mic RMS (packet_type=0x01, 20 bytes)
+Emitted ~50 Hz when connected (`now-last>=20ms`).
+
+| Off | Bytes | Field | Type | Unit | Notes |
+|---:|---:|---|---|---|---|
+| 0 | 1 | packet_type | u8 | — | `1`. |
+| 1 | 4 | timestamp_ms | u32 LE | ms | `millis()`. |
+| 5 | 2 | accel_x_mg | i16 LE | milli-g | `readFloatAccelX()*1000` (int16 truncation). |
+| 7 | 2 | accel_y_mg | i16 LE | milli-g | same. |
+| 9 | 2 | accel_z_mg | i16 LE | milli-g | same. |
+| 11 | 2 | gyro_x_mdps | i16 LE | milli-deg/s | `readFloatGyroX()*1000`. |
+| 13 | 2 | gyro_y_mdps | i16 LE | milli-deg/s | same. |
+| 15 | 2 | gyro_z_mdps | i16 LE | milli-deg/s | same. |
+| 17 | 2 | seq | u16 LE | counter | demo packet counter; wraps. |
+| 19 | 1 | mic_rms_u8 | u8 | 0..255 scaled | PDM RMS scaled (`rms/64`, clamped 255); 0 if unavailable/silence. |
+
+### Type 2 — event metric demo packet (packet_type=0x02, 20 bytes)
+Emitted when `session_file` committed event count increases.
+
+| Off | Bytes | Field | Type | Unit | Notes |
+|---:|---:|---|---|---|---|
+| 0 | 1 | packet_type | u8 | — | `2`. |
+| 1 | 4 | timestamp_ms | u32 LE | ms | `millis()` at emit. |
+| 5 | 2 | event_count_lo16 | u16 LE | count | `event_count & 0xFFFF` (truncated from u32). |
+| 7 | 2 | peak_ax_abs_mg_snapshot | u16 LE | abs milli-g | `abs(ax)` current sample at emit; **NOT** persisted candidate-event peak. |
+| 9 | 2 | peak_ay_abs_mg_snapshot | u16 LE | abs milli-g | same. |
+| 11 | 2 | peak_az_abs_mg_snapshot | u16 LE | abs milli-g | same. |
+| 13 | 2 | peak_gx_abs_mdps_snapshot | u16 LE | abs milli-deg/s | `abs(gx)` current sample at emit. |
+| 15 | 2 | mic_peak_u16 | u16 LE | PCM16 abs units | max abs PCM16 in last PDM window. |
+| 17 | 1 | mic_rms_u8 | u8 | 0..255 scaled | same scaling as type 1. |
+| 18 | 1 | flags | u8 bitset | — | bit0=`imu_hit` (set), bit1=`mic_confirmed` (DRAFT threshold `micPeak>=1200 || micRms>=25`), others 0. |
+| 19 | 1 | reserved | u8 | — | `1` in code (DRAFT). |
+
+**Mismatches/risk:** reuses DATA_CHUNK UUID (conflicts with session-file transfer contract); type 2 fields are snapshot values named as "peak"; event_count truncated to u16; no integrity/dedupe. Keep isolated from real ingestion path.
 
 ## GATT Capabilities Mapped (draft)
 

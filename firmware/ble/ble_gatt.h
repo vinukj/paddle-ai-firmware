@@ -27,8 +27,9 @@ extern "C" {
 #define PADDLE_BLE_UUID_CHAR_DEVICE_INFO          "00000002-5044-4c45-8000-000000000000" // read
 #define PADDLE_BLE_UUID_CHAR_SESSION_INDEX        "00000003-5044-4c45-8000-000000000000" // read/notify
 #define PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL     "00000004-5044-4c45-8000-000000000000" // write/notify
-#define PADDLE_BLE_UUID_CHAR_DATA_CHUNK           "00000005-5044-4c45-8000-000000000000" // notify/read range TBD
+#define PADDLE_BLE_UUID_CHAR_DATA_CHUNK           "00000005-5044-4c45-8000-000000000000" // notify/read range TBD (session-file transfer)
 #define PADDLE_BLE_UUID_CHAR_STATUS_ERROR         "00000006-5044-4c45-8000-000000000000" // read/notify
+#define PADDLE_BLE_UUID_CHAR_LIVE_STREAM          "00000007-5044-4c45-8000-000000000000" // notify (live IMU/event telemetry, non-sync)
 
 // TODO(protocol): freeze final 128-bit UUIDs, characteristic properties,
 // security requirements, MTU/chunk behavior, and error codes in protocol/.
