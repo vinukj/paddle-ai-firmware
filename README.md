@@ -137,9 +137,13 @@ flutter run
 4. Return and tap **Connect & Sync**.
 5. Wait for sync + analytics processing; report opens from real synced data.
 
-Settings available on Session screen:
-- **IMU+Sound** gating (default ON)
-- **Session duration** (default 120 min)
+Settings (in **Profile** tab):
+- **IMU+Sound** gating (default ON) — count hits only when IMU impact + mic sound trigger
+- **Session duration** (default 120 min, auto-stop)
+
+UI notes:
+- Session screen shows **Performance** cards with **live/synced** indicators (no raw IMU packet dump).
+- Offline store-and-forward is the primary path; live BLE is only a connection/debug signal.
 
 ## Backend: Run
 
@@ -211,8 +215,9 @@ python -m unittest discover -s backend/tests -v
 - **`pio` command run from wrong folder** (`NotPlatformIOProjectError`)
   - Run PlatformIO commands from repo root: `/Users/vinayjagtap/Codes/paddle-device`
 - **No sessions found after sync**
+  - Ensure the latest firmware is flashed and you used **Connect & Start Session** (not just live connect).
   - Ensure session was started/stopped on device, and IMU+Sound events actually occurred.
-  - Try a firmer impact with audible sound; or temporarily disable IMU+Sound for debug.
+  - Try a firmer impact with audible sound; or temporarily disable IMU+Sound in Profile for debug.
 - **Android BLE `GATT_ERROR (133)`**
   - Usually transient; app retries reads. Toggle BLE/reconnect and retry sync.
 - **No analytics after sync**
