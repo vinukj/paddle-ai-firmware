@@ -206,30 +206,55 @@ void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *dat
   if (len == 32 && data != NULL) {
     const uint8_t op = data[0];
     if (op == 0x10) { // START SESSION
-      if (!g_recorder_ok) return;
       // Re-init a fresh RAM session for a real capture window.
       (void)paddle_session_recorder_manager_stop(&g_mgr);
       (void)paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf));
+      (void)paddle_session_recorder_manager_init(&g_mgr);
       (void)paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf);
+
+      paddle_candidate_detector_config_t det = {};
+      det.accel_threshold_mg = 2500;
+      det.gyro_threshold_mdps = 250000;
+      det.min_samples_above = 2;
+      det.cooldown_samples = 50;
+      det.pre_trigger_samples = 40;
+      det.post_trigger_samples = 80;
+      paddle_session_recorder_manager_configure_detector(&g_mgr, &det);
+
       paddle_session_recorder_config_t cfg = {};
       memset(&cfg, 0, sizeof(cfg));
       memcpy(cfg.header.header_magic, "PDSH", 4);
       cfg.header.record_size_bytes = PADDLE_CE_V0_SIZE;
-      cfg.header.imu_odr_hz = 416;
+      cfg.header.imu_odr_hz = 50; /* actual loop sample rate in this demo */
       cfg.header.imu_accel_range_g = 16;
       cfg.header.imu_gyro_range_dps = 2000;
+      cfg.header.accel_scale_q16 = 1u << 16; /* raw mg units */
+      cfg.header.gyro_scale_q16 = 1u << 16;  /* raw mdps units */
+      cfg.header.accel_rms_scale_q16 = 1u << 16;
+      cfg.header.gyro_rms_scale_q16 = 1u << 16;
+      cfg.header.jerk_scale_q16 = 1u << 16;
+      cfg.header.attitude_delta_scale_q16 = 1u << 16;
+      cfg.header.feature_algo_version = 1;
       cfg.session_start_mono_ms = millis();
+      cfg.header.session_start_unix_ms = 0;
+      // Unique-ish session id per start (demo RAM session)
+      uint32_t t = millis();
       for (int i = 0; i < 16; ++i) cfg.header.device_session_uuid[i] = (uint8_t)(0xA0 + i);
+      memcpy(&cfg.header.device_session_uuid[12], &t, sizeof(t));
       memcpy(cfg.trailer.trailer_magic, "PDST", 4);
-      cfg.checkpoint_interval_samples = 200;
+      cfg.checkpoint_interval_samples = 20; /* commit frequently for sync */
+
       (void)paddle_session_recorder_manager_set_config(&g_mgr, &cfg);
-      (void)paddle_session_recorder_manager_start(&g_mgr);
+      auto st = paddle_session_recorder_manager_start(&g_mgr);
+      g_recorder_ok = (st == PADDLE_SESSION_RECORDER_OK);
       g_lastEventCount = 0;
+      g_samples = 0;
       refresh_ble_session_source();
-      Serial.println("CMD_START_SESSION");
+      Serial.print("CMD_START_SESSION ok="); Serial.println(g_recorder_ok ? 1 : 0);
       return;
     } else if (op == 0x11) { // STOP SESSION
-      if (!g_recorder_ok) return;
+      // Finalize session so index/bytes are ready for sync.
+      (void)paddle_session_recorder_manager_checkpoint(&g_mgr);
       (void)paddle_session_recorder_manager_stop(&g_mgr);
       refresh_ble_session_source();
       Serial.println("CMD_STOP_SESSION");
