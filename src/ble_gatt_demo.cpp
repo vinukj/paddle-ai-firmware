@@ -126,7 +126,6 @@ void connect_callback(uint16_t conn_handle) {
   (void)conn_handle;
   g_connected = true;
   paddle_ble_gatt_set_connected(true);
-  refresh_ble_session_source();
   Serial.println("BLE_CONNECTED");
 }
 
@@ -439,6 +438,12 @@ void loop() {
   if (g_cmdStartRequested) {
     g_cmdStartRequested = false;
     doStartSession();
+  }
+
+  static uint32_t lastRefreshMs = 0;
+  if (millis() - lastRefreshMs > 2000) {
+    lastRefreshMs = millis();
+    refresh_ble_session_source();
   }
 
   static uint32_t last = 0;
