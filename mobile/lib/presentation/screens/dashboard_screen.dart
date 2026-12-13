@@ -344,7 +344,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_device != null && _dataChar != null) return true;
     // Clean stale state after BLE toggle/disconnect.
     await _cleanupConnection();
-    await _startScan();
+    Object? lastErr;
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        _setPhase(attempt == 1 ? 'Scanning for $targetName...' : 'Retrying connection ($attempt/3)...');
+        await _startScan();
+        if (_device != null && _dataChar != null) return true;
+        lastErr = 'Device not found';
+      } catch (e) {
+        lastErr = e;
+        _setPhase('Connection attempt $attempt failed. Retrying...');
+        await _cleanupConnection();
+        await Future<void>.delayed(Duration(seconds: attempt));
+      }
+    }
+    if (lastErr != null) {
+      _lastError = '$lastErr';
+      _status = 'Could not connect. Make sure paddle is on and nearby, then try again.';
+    }
     return _device != null && _dataChar != null;
   }
 
@@ -357,9 +374,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     _device = null;
     _dataChar = null;
     if (d != null) {
-      try { await d.disconnect(); } catch (_) {}
+      try { await d.disconnect(timeout: 5); } catch (_) {}
     }
     try { await FlutterBluePlus.stopScan(); } catch (_) {}
+    // Give Android BLE stack a moment after disconnect/scan stop.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
   }
 
   Future<void> _oneTapConnectSyncStart() async {
@@ -496,13 +515,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
         await FlutterBluePlus.turnOn();
       }
     } catch (_) {}
-    // Wait briefly for adapter after BLE toggle.
+    // Wait for adapter after BLE toggle.
     try {
       await FlutterBluePlus.adapterState
           .where((s) => s == BluetoothAdapterState.on)
           .first
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 8));
     } catch (_) {}
+    await Future<void>.delayed(const Duration(milliseconds: 500));
 
     await _scanSub?.cancel();
     final completer = Completer<BluetoothDevice?>();
@@ -523,8 +543,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try {
       await FlutterBluePlus.startScan(timeout: const Duration(seconds: 12));
     } catch (e) {
+      await _scanSub?.cancel();
       if (mounted) setState(() { _lastError = '$e'; _status = 'Scan failed'; });
-      return;
+      rethrow;
     }
 
     BluetoothDevice? found;
@@ -534,53 +555,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
       found = null;
     }
     try { await FlutterBluePlus.stopScan(); } catch (_) {}
+    await _scanSub?.cancel();
 
     if (found != null) {
-      try {
-        await _connect(found);
-      } catch (e) {
-        // One retry after stale connect timeout.
-        _setPhase('Connection timed out. Retrying...');
-        await _cleanupConnection();
-        await Future<void>.delayed(const Duration(milliseconds: 800));
-        final found2 = await _scanOnce();
-        if (found2 != null) {
-          await _connect(found2);
-        } else {
-          rethrow;
-        }
-      }
+      _setPhase('Found $targetName. Connecting...');
+      await _connect(found);
     } else {
       if (mounted) {
         setState(() {
           _status = 'Scan finished. Device not found.';
         });
       }
-    }
-  }
-
-  Future<BluetoothDevice?> _scanOnce() async {
-    try { await FlutterBluePlus.stopScan(); } catch (_) {}
-    await _scanSub?.cancel();
-    final completer = Completer<BluetoothDevice?>();
-    _scanSub = FlutterBluePlus.scanResults.listen((results) async {
-      for (final r in results) {
-        final name = r.device.platformName.isNotEmpty ? r.device.platformName : r.advertisementData.advName;
-        final advertisesService = r.advertisementData.serviceUuids.contains(serviceUuid);
-        if (name == targetName || advertisesService) {
-          if (!completer.isCompleted) completer.complete(r.device);
-          try { await FlutterBluePlus.stopScan(); } catch (_) {}
-          break;
-        }
-      }
-    });
-    try { await FlutterBluePlus.startScan(timeout: const Duration(seconds: 10)); } catch (_) { return null; }
-    try {
-      return await completer.future.timeout(const Duration(seconds: 10), onTimeout: () => null);
-    } catch (_) {
-      return null;
-    } finally {
-      try { await FlutterBluePlus.stopScan(); } catch (_) {}
     }
   }
 
