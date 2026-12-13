@@ -59,6 +59,8 @@ static uint32_t g_micLastWindowMs = 0;
 static bool g_pdmOk = false;
 static bool g_requireImuAndSound = true; // setting: default true (IMU impact + sound)
 
+static void refresh_ble_session_source();
+
 static void onPDMdata() {
   const int bytesAvailable = PDM.available();
   if (bytesAvailable <= 0) return;
@@ -184,6 +186,18 @@ static void refresh_ble_session_source() {
   (void)paddle_session_recorder_manager_checkpoint(&g_mgr);
   (void)paddle_ble_session_index_upsert_from_session_file(&g_sf, false);
   (void)paddle_ble_transfer_attach_session_file_source(g_mgr.config.header.device_session_uuid, &g_sf);
+
+  // Also publish session index as a plain readable value (more reliable than authorize callback on some stacks).
+  uint8_t buf[PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX];
+  memset(buf, 0, sizeof(buf));
+  size_t out_len = 0;
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, 0, buf, sizeof(buf), &out_len);
+  if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
+    chrSessionIndex.write(buf, out_len);
+  } else {
+    uint8_t empty[14] = {0};
+    chrSessionIndex.write(empty, sizeof(empty));
+  }
 }
 
 void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *data, uint16_t len) {

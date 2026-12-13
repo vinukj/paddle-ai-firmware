@@ -281,6 +281,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         children: [
           SwitchListTile.adaptive(
             contentPadding: EdgeInsets.zero,
+            tileColor: Colors.transparent,
+            activeColor: ApexTheme.accentSecondary,
             title: const Text('IMU + Sound required'),
             subtitle: const Text('Count a hit only when IMU impact and mic sound both trigger (recommended).'),
             value: PaddleSessionSettings.requireImuAndSound,
