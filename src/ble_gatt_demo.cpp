@@ -152,15 +152,19 @@ void read_device_info(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_r
 void read_session_index(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
   (void)conn_hdl;
   uint16_t offset = request ? request->offset : 0;
+  Serial.print("READ_SESSION_INDEX offset="); Serial.println(offset);
   memset(g_readBuf, 0, sizeof(g_readBuf));
   size_t out_len = 0;
   auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, offset, g_readBuf, sizeof(g_readBuf), &out_len);
+  Serial.print("READ_SESSION_INDEX st="); Serial.print((int)st); Serial.print(" len="); Serial.println((int)out_len);
   if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
     chr->write(g_readBuf, out_len);
+    Serial.println("READ_SESSION_INDEX replied OK");
   } else {
     // Always reply to avoid GATT read errors (e.g. Android GATT_ERROR 133).
     uint8_t empty[14] = {0};
     chr->write(empty, sizeof(empty));
+    Serial.println("READ_SESSION_INDEX replied EMPTY");
   }
 }
 
@@ -328,7 +332,6 @@ void setup() {
 
   paddle_ble_init();
   paddle_ble_gatt_service_init();
-  refresh_ble_session_source();
   paddle_ble_start_advertising();
 
   Bluefruit.autoConnLed(true);
@@ -350,8 +353,12 @@ void setup() {
   chrSessionIndex.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   chrSessionIndex.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   chrSessionIndex.setMaxLen(PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX);
-  chrSessionIndex.setReadAuthorizeCallback(read_session_index);
+  // No read-authorize callback: serve stored value for reliability.
   chrSessionIndex.begin();
+  {
+    uint8_t empty[14] = {0}; // ver=0,total=0,offset=0,count=0,checksum=0
+    chrSessionIndex.write(empty, sizeof(empty));
+  }
 
   chrTransferCtrl.setProperties(CHR_PROPS_WRITE | CHR_PROPS_NOTIFY);
   chrTransferCtrl.setPermission(SECMODE_OPEN, SECMODE_OPEN);
@@ -375,6 +382,9 @@ void setup() {
   chrStatusError.setMaxLen(64);
   chrStatusError.setReadAuthorizeCallback(read_status_error);
   chrStatusError.begin();
+
+  // Publish real session index value after chars are initialized.
+  refresh_ble_session_source();
 
   startAdv();
   Serial.println("ADV_STARTED name=PaddleLive");
