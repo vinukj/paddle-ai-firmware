@@ -14,16 +14,16 @@ The system is designed around **offline-first store-and-forward**:
 - **Firmware (NRF52840 Sense / PlatformIO)**
   - Real IMU sampling (LSM6DS3) + PDM mic RMS/peak features (no raw audio stored/streamed).
   - Deterministic on-device candidate event detection (IMU threshold + debounce/cooldown).
-  - **IMU + Sound gating** (default ON): event is counted only when IMU impact and mic transient are both present (configurable in mobile UI).
+  - **IMU + Sound gating** (default ON): event is counted only when IMU impact and mic transient are both present.
   - BLE GATT demo service (Bluefruit) with live stream + transfer/control chars.
   - Store-and-forward session commands over BLE: `START_SESSION (0x10)` / `STOP_SESSION (0x11)`.
-  - Session bytes exposed for BLE sync (RAM-backed session file in demo); delete-after-sync clears index/source in demo.
+  - Session bytes exposed for BLE sync (RAM-backed session file in demo); commit ACK + delete-after-sync supported.
 - **Mobile app (Flutter, `mobile/`)**
-  - One-button session flow: **Connect & Start Session** → (phone can disconnect) → **Connect & Sync**.
+  - One-button session flow: **Connect & Start Session** → play (can disconnect) → **End Session & Sync** / **Connect & Sync**.
   - Syncs pending session bytes from device, decodes session file v0, saves session/events locally, computes deterministic analytics on-phone, shows report.
-  - Session duration setting (default 120 min) and IMU+Sound toggle.
-  - Performance view shows live/synced indicator (not fake real-time only).
-  - Local file-backed repository (`LocalCourtAxisRepository`) for sessions/events/artifacts/profiles/calibration.
+  - Session duration setting (default 120 min) and IMU+Sound toggle in **Profile**.
+  - Performance view shows user-friendly metrics with **live/synced** indicators (no raw IMU packet dump).
+  - Local file-backed repository for sessions/events/artifacts.
   - Best-effort backend upload after local save (real data only).
 - **Backend (`backend/`, Python stdlib + SQLite)**
   - Idempotent ingest API for sessions/events (`POST /v1/ingest/session`).
@@ -39,11 +39,11 @@ The system is designed around **offline-first store-and-forward**:
    - App syncs any pending on-device session first (if present).
    - App sends `START_SESSION` to NRF.
 3. **NRF records locally** (IMU+mic features + candidate events into RAM session file in demo).
-4. Phone may disconnect / BLE off (out of range). NRF keeps advertising.
-5. User returns and taps **Connect & Sync**.
+4. Phone may disconnect / BLE can be off (out of range). NRF keeps running the session.
+5. User returns and taps **Connect & Sync** / **End Session & Sync**.
    - App reconnects, sends `STOP_SESSION` (best effort), pulls session bytes via BLE transfer chars, commits locally.
    - App decodes session file v0 and computes deterministic metrics on-phone.
-   - App requests delete-after-commit on NRF.
+   - App requests delete-after-commit on NRF (after local commit).
    - UI updates and opens session report.
 
 ## BLE Contract (Current Draft)
@@ -61,7 +61,7 @@ Service UUID: `00000001-5044-4c45-8000-000000000000`
 
 Notes:
 - **Live stream UUID was split from Data Chunk** to avoid collision (`00000007` = live, `00000005` = sync chunks).
-- Transfer protocol is a minimal draft for real-device testing; may need adjustment during hardware validation.
+- Transfer protocol is a minimal draft for real-device testing; may need hardware-specific tuning.
 
 ## Repository Layout
 
@@ -72,7 +72,7 @@ Notes:
 │   └── ble_gatt_demo.cpp        # BLE demo (live + store-and-forward commands/sync)
 ├── firmware/                    # Firmware modules (BLE, detector, recorder, protocol, storage)
 ├── mobile/                      # Flutter mobile app
-│   ├── lib/presentation/         # UI screens (Session/Dashboard, Sync, Report, etc.)
+│   ├── lib/presentation/        # UI screens (Session/Dashboard, Profile, Sync, Report)
 │   ├── lib/sync/                # BLE GATT sync client + orchestrator
 │   ├── lib/analysis/            # Deterministic metrics/report builder
 │   ├── lib/api/                 # Backend upload client
@@ -134,7 +134,7 @@ flutter run
 1. Open **Session** tab.
 2. Tap **Connect & Start Session**.
 3. Play (you can turn phone BLE off / move away).
-4. Return and tap **Connect & Sync**.
+4. Return and tap **End Session & Sync** (or **Connect & Sync**).
 5. Wait for sync + analytics processing; report opens from real synced data.
 
 Settings (in **Profile** tab):
@@ -142,8 +142,9 @@ Settings (in **Profile** tab):
 - **Session duration** (default 120 min, auto-stop)
 
 UI notes:
-- Session screen shows **Performance** cards with **live/synced** indicators (no raw IMU packet dump).
+- Session screen shows **Performance** cards (Hits, Swing rate, Intensity, Performance score) with **live/synced** indicators.
 - Offline store-and-forward is the primary path; live BLE is only a connection/debug signal.
+- Raw IMU packet details are intentionally not shown in the main user flow.
 
 ## Backend: Run
 
@@ -204,7 +205,7 @@ python -m unittest discover -s backend/tests -v
 ## Limitations / Known Gaps
 
 - **Physical validation still required** (real device + phone BLE range/power-cycle behavior).
-- Demo session storage is **RAM-backed**, not QSPI-persistent yet (power loss can lose unsynced session).
+- Demo session storage is **RAM-backed**, not QSPI-persistent yet (power loss/reset can lose unsynced session).
 - BLE transfer/sync is **draft/minimal** (simple command/chunk format). May need hardware-specific tuning.
 - Delete-after-sync currently clears demo index/source; persistent flash journaling/GC is a next step.
 - Auto background sync on reconnect is not fully implemented (current flow is one-tap reconnect/sync).
@@ -219,9 +220,10 @@ python -m unittest discover -s backend/tests -v
   - Ensure session was started/stopped on device, and IMU+Sound events actually occurred.
   - Try a firmer impact with audible sound; or temporarily disable IMU+Sound in Profile for debug.
 - **Android BLE `GATT_ERROR (133)`**
-  - Usually transient; app retries reads. Toggle BLE/reconnect and retry sync.
+  - Usually transient; app retries reads. Keep phone close, toggle BLE/reconnect and retry sync.
 - **No analytics after sync**
   - Ensure you rebuilt/reflashed both firmware and mobile after latest changes.
+  - Confirm the session had detected hits (IMU+sound gate may suppress events).
 
 ## Safety / Integrity
 

@@ -33,6 +33,8 @@ class _ProfileData {
     required this.level,
     required this.deviceLabel,
     required this.notes,
+    required this.requireImuAndSound,
+    required this.sessionDurationMinutes,
   });
 
   String playerName;
@@ -41,6 +43,8 @@ class _ProfileData {
   String level;
   String deviceLabel;
   String notes;
+  bool requireImuAndSound;
+  int sessionDurationMinutes;
 
   Map<String, Object?> toJson() => {
         'playerName': playerName,
@@ -49,12 +53,22 @@ class _ProfileData {
         'level': level,
         'deviceLabel': deviceLabel,
         'notes': notes,
+        'requireImuAndSound': requireImuAndSound,
+        'sessionDurationMinutes': sessionDurationMinutes,
       };
 
   static _ProfileData fromJson(Map<String, Object?> json) {
     String s(String key, String fallback) {
       final v = json[key];
       return v is String && v.trim().isNotEmpty ? v : fallback;
+    }
+    bool b(String key, bool fallback) {
+      final v = json[key];
+      return v is bool ? v : fallback;
+    }
+    int i(String key, int fallback) {
+      final v = json[key];
+      return v is int ? v : (v is num ? v.toInt() : fallback);
     }
     return _ProfileData(
       playerName: s('playerName', 'Local Player'),
@@ -63,6 +77,8 @@ class _ProfileData {
       level: s('level', 'Not set'),
       deviceLabel: s('deviceLabel', 'PaddleLive'),
       notes: s('notes', ''),
+      requireImuAndSound: b('requireImuAndSound', PaddleSessionSettings.requireImuAndSound),
+      sessionDurationMinutes: i('sessionDurationMinutes', PaddleSessionSettings.sessionDurationMinutes),
     );
   }
 
@@ -73,6 +89,8 @@ class _ProfileData {
         level: 'Not set',
         deviceLabel: 'PaddleLive',
         notes: '',
+        requireImuAndSound: PaddleSessionSettings.requireImuAndSound,
+        sessionDurationMinutes: PaddleSessionSettings.sessionDurationMinutes,
       );
 }
 
@@ -96,11 +114,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
         final raw = await _file.readAsString();
         final decoded = jsonDecode(raw);
         if (decoded is Map<String, dynamic>) {
-          return _ProfileData.fromJson(decoded.cast<String, Object?>());
+          final p = _ProfileData.fromJson(decoded.cast<String, Object?>());
+          PaddleSessionSettings.requireImuAndSound = p.requireImuAndSound;
+          PaddleSessionSettings.sessionDurationMinutes = p.sessionDurationMinutes;
+          return p;
         }
       }
     } catch (_) {}
-    return _ProfileData.defaults();
+    final d = _ProfileData.defaults();
+    PaddleSessionSettings.requireImuAndSound = d.requireImuAndSound;
+    PaddleSessionSettings.sessionDurationMinutes = d.sessionDurationMinutes;
+    return d;
   }
 
   Future<void> _saveProfile(_ProfileData data) async {
@@ -174,6 +198,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _levelCtrl.text = profile.level;
     _notesCtrl.text = profile.notes;
     _deviceLabel = profile.deviceLabel;
+    PaddleSessionSettings.requireImuAndSound = profile.requireImuAndSound;
+    PaddleSessionSettings.sessionDurationMinutes = profile.sessionDurationMinutes;
     _loadedProfile = true;
   }
 
@@ -233,6 +259,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         level: _levelCtrl.text.trim().isEmpty ? 'Not set' : _levelCtrl.text.trim(),
                         deviceLabel: _deviceLabel,
                         notes: _notesCtrl.text.trim(),
+                        requireImuAndSound: PaddleSessionSettings.requireImuAndSound,
+                        sessionDurationMinutes: PaddleSessionSettings.sessionDurationMinutes,
                       ));
                     },
               icon: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save),
@@ -256,7 +284,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
             title: const Text('IMU + Sound required'),
             subtitle: const Text('Count a hit only when IMU impact and mic sound both trigger (recommended).'),
             value: PaddleSessionSettings.requireImuAndSound,
-            onChanged: (v) => setState(() => PaddleSessionSettings.requireImuAndSound = v),
+            onChanged: (v) {
+              setState(() => PaddleSessionSettings.requireImuAndSound = v);
+              _saveProfile(_ProfileData(
+                playerName: _nameCtrl.text.trim().isEmpty ? 'Local Player' : _nameCtrl.text.trim(),
+                sport: _sportCtrl.text.trim().isEmpty ? 'Paddle' : _sportCtrl.text.trim(),
+                handedness: _handedCtrl.text.trim().isEmpty ? 'Right' : _handedCtrl.text.trim(),
+                level: _levelCtrl.text.trim().isEmpty ? 'Not set' : _levelCtrl.text.trim(),
+                deviceLabel: _deviceLabel,
+                notes: _notesCtrl.text.trim(),
+                requireImuAndSound: v,
+                sessionDurationMinutes: PaddleSessionSettings.sessionDurationMinutes,
+              ));
+            },
           ),
           const SizedBox(height: 8),
           Row(
@@ -270,6 +310,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 onChanged: (v) {
                   if (v == null) return;
                   setState(() => PaddleSessionSettings.sessionDurationMinutes = v);
+                  _saveProfile(_ProfileData(
+                    playerName: _nameCtrl.text.trim().isEmpty ? 'Local Player' : _nameCtrl.text.trim(),
+                    sport: _sportCtrl.text.trim().isEmpty ? 'Paddle' : _sportCtrl.text.trim(),
+                    handedness: _handedCtrl.text.trim().isEmpty ? 'Right' : _handedCtrl.text.trim(),
+                    level: _levelCtrl.text.trim().isEmpty ? 'Not set' : _levelCtrl.text.trim(),
+                    deviceLabel: _deviceLabel,
+                    notes: _notesCtrl.text.trim(),
+                    requireImuAndSound: PaddleSessionSettings.requireImuAndSound,
+                    sessionDurationMinutes: v,
+                  ));
                 },
               ),
             ],

@@ -29,23 +29,22 @@ class MetricsDashboard extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           LayoutBuilder(builder: (context, c) {
-            final w = (c.maxWidth - 12) / 2;
+            final w = c.maxWidth >= 320 ? (c.maxWidth - 12) / 2 : c.maxWidth;
             return Wrap(spacing: 12, runSpacing: 12, children: [
-              _ScoreCard(width: w, label: 'BALL-HIT CANDIDATES', value: '${m.candidateCount}', hint: 'impact proxy', accent: ApexTheme.accentSecondary),
-              _ScoreCard(width: w, label: 'SWING RATE', value: m.eventsPerMinute.isFinite ? m.eventsPerMinute.toStringAsFixed(1) : '0.0', hint: 'events/min', accent: ApexTheme.accentPrimary),
-              _ScoreCard(width: w, label: 'AVG PEAK ACCEL', value: m.avgPeakAccelMg.toStringAsFixed(0), hint: 'mg', accent: const Color(0xFF7C5CFF)),
-              _ScoreCard(width: w, label: 'INTENSITY', value: m.avgIntensityProxy.toStringAsFixed(2), hint: 'workload proxy', accent: const Color(0xFFFF7A45)),
+              _ScoreCard(width: w, label: 'HITS', value: '${m.candidateCount}', hint: 'detected swings (DRAFT)', accent: ApexTheme.accentSecondary),
+              _ScoreCard(width: w, label: 'SWING RATE', value: m.eventsPerMinute.isFinite ? m.eventsPerMinute.toStringAsFixed(1) : '0.0', hint: 'swings/min', accent: ApexTheme.accentPrimary),
+              _ScoreCard(width: w, label: 'INTENSITY', value: m.avgIntensityProxy.toStringAsFixed(1), hint: 'effort score (DRAFT)', accent: const Color(0xFFFF7A45)),
+              _ScoreCard(width: w, label: 'PERFORMANCE', value: m.performanceScore.toStringAsFixed(0), hint: 'score 0-100 (DRAFT)', accent: const Color(0xFF7DD3FC)),
             ]);
           }),
           const SizedBox(height: 18),
           const ApexSectionLabel('Power & motion'),
           const SizedBox(height: 10),
-          _BarRow(label: 'Peak accel (avg)', value: m.avgPeakAccelMg, max: math.max(4000, m.maxPeakAccelMg), unit: 'mg', color: ApexTheme.accentSecondary),
-          _BarRow(label: 'Peak gyro (avg)', value: m.avgPeakGyroMdps, max: math.max(500000, m.maxPeakGyroMdps), unit: 'mdps', color: ApexTheme.accentPrimary),
-          _BarRow(label: 'RMS accel (avg)', value: m.avgRmsAccelMg, max: math.max(3000, m.avgPeakAccelMg), unit: 'mg', color: const Color(0xFF7DD3FC)),
-          _BarRow(label: 'RMS gyro (avg)', value: m.avgRmsGyroMdps, max: math.max(300000, m.maxPeakGyroMdps), unit: 'mdps', color: const Color(0xFFC084FC)),
-          _BarRow(label: 'Jerk proxy (avg)', value: m.avgJerkMgPerS, max: math.max(5000, m.avgJerkMgPerS * 1.2 + 1), unit: 'mg/s', color: const Color(0xFFF472B6)),
-          _BarRow(label: 'Intensity proxy', value: m.avgIntensityProxy, max: math.max(5, m.maxIntensityProxy), unit: 'score', color: const Color(0xFFFF7A45)),
+          _BarRow(label: 'Impact strength', value: m.avgPeakAccelMg / 1000.0, max: math.max(4.0, m.maxPeakAccelMg / 1000.0), unit: 'g', color: ApexTheme.accentSecondary),
+          _BarRow(label: 'Swing speed', value: m.avgPeakGyroMdps / 1000.0, max: math.max(500.0, m.maxPeakGyroMdps / 1000.0), unit: 'dps', color: ApexTheme.accentPrimary),
+          _BarRow(label: 'Movement smoothness', value: m.smoothnessIndex, max: 100, unit: '/100', color: const Color(0xFF7DD3FC)),
+          _BarRow(label: 'Consistency', value: m.consistencyScore, max: 100, unit: '/100', color: const Color(0xFFC084FC)),
+          _BarRow(label: 'Intensity', value: m.avgIntensityProxy, max: math.max(5, m.maxIntensityProxy), unit: 'score', color: const Color(0xFFFF7A45)),
           const SizedBox(height: 16),
           const ApexSectionLabel('Timing & consistency'),
           const SizedBox(height: 10),
@@ -53,12 +52,12 @@ class MetricsDashboard extends StatelessWidget {
           const SizedBox(height: 10),
           Wrap(spacing: 12, runSpacing: 8, children: [
             _MiniStat('AVG DURATION', '${m.avgDurationMs.toStringAsFixed(0)} ms'),
-            _MiniStat('AVG INTERVAL', '${m.avgInterEventMs.toStringAsFixed(0)} ms'),
-            _MiniStat('PEAK CONSISTENCY', '${m.peakAccelStdDevMg.toStringAsFixed(0)} mg σ'),
-            _MiniStat('INTENSITY CONSISTENCY', '${m.intensityStdDev.toStringAsFixed(2)} σ'),
+            _MiniStat('AVG INTERVAL', m.avgInterEventMs > 0 ? '${(m.avgInterEventMs / 1000).toStringAsFixed(2)} s' : 'n/a'),
+            _MiniStat('CONSISTENCY', '${m.consistencyScore.toStringAsFixed(0)}/100'),
+            _MiniStat('WORKLOAD', m.workloadProxy.toStringAsFixed(1)),
           ]),
           const SizedBox(height: 10),
-          Text('Coach note: consistency (lower σ) means more repeatable swings. Intensity is a racket-motion proxy, not calories or ball speed.',
+          Text('Coach note: higher consistency means more repeatable swings. Intensity is a racket-motion proxy, not calories or ball speed.',
               style: GoogleFonts.plusJakartaSans(color: ApexTheme.textBody, fontSize: 11)),
         ],
       ),
@@ -71,21 +70,23 @@ class _ScoreCard extends StatelessWidget {
   final double width; final String label; final String value; final String hint; final Color accent;
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: width.clamp(140, 220),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: ApexTheme.surfaceElevated,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: accent.withValues(alpha: 0.25)),
+    return SizedBox(
+      width: width,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: ApexTheme.surfaceElevated,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: accent.withValues(alpha: 0.25)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: GoogleFonts.jetBrainsMono(color: ApexTheme.textBody, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
+          const SizedBox(height: 8),
+          Text(value, style: GoogleFonts.jetBrainsMono(color: accent, fontSize: 28, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 2),
+          Text(hint, style: GoogleFonts.plusJakartaSans(color: ApexTheme.textBody, fontSize: 11)),
+        ]),
       ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(label, style: GoogleFonts.jetBrainsMono(color: ApexTheme.textBody, fontSize: 10, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
-        const SizedBox(height: 8),
-        Text(value, style: GoogleFonts.jetBrainsMono(color: accent, fontSize: 28, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 2),
-        Text(hint, style: GoogleFonts.plusJakartaSans(color: ApexTheme.textBody, fontSize: 11)),
-      ]),
     );
   }
 }
@@ -101,7 +102,7 @@ class _BarRow extends StatelessWidget {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(child: Text(label, style: GoogleFonts.plusJakartaSans(color: ApexTheme.textBody, fontSize: 12))),
-          Text('${value.toStringAsFixed(0)} $unit', style: GoogleFonts.jetBrainsMono(color: ApexTheme.textHeader, fontSize: 11)),
+          Text('${value.toStringAsFixed(1)} $unit', style: GoogleFonts.jetBrainsMono(color: ApexTheme.textHeader, fontSize: 11)),
         ]),
         const SizedBox(height: 5),
         TweenAnimationBuilder<double>(

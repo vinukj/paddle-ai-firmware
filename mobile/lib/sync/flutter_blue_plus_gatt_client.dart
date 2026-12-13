@@ -32,13 +32,14 @@ class FlutterBluePlusGattClient implements BleGattClient {
 
   List<BluetoothService>? _services;
 
-  Future<List<BluetoothService>> _ensureServices() async {
+  Future<List<BluetoothService>> _ensureServices({bool force = false}) async {
+    if (force) _services = null;
     _services ??= await device.discoverServices();
     return _services!;
   }
 
-  Future<BluetoothCharacteristic?> _char(Guid uuid) async {
-    final services = await _ensureServices();
+  Future<BluetoothCharacteristic?> _char(Guid uuid, {bool forceDiscover = false}) async {
+    final services = await _ensureServices(force: forceDiscover);
     for (final s in services) {
       if (s.uuid == serviceUuid) {
         for (final c in s.characteristics) {
@@ -54,22 +55,46 @@ class FlutterBluePlusGattClient implements BleGattClient {
     return null;
   }
 
+  bool _isGatt133(Object e) {
+    final s = e.toString();
+    return s.contains('133') || s.contains('GATT_ERROR');
+  }
+
+  Future<List<int>> _readWithRetry(BluetoothCharacteristic c, {int attempts = 4}) async {
+    Object? last;
+    for (var attempt = 0; attempt < attempts; attempt++) {
+      try {
+        // Small settle delay helps on Android after connect/discovery.
+        await Future<void>.delayed(Duration(milliseconds: 120 * (attempt + 1)));
+        return await c.read().timeout(const Duration(seconds: 6));
+      } catch (e) {
+        last = e;
+        if (attempt == attempts - 1) break;
+        // On GATT 133 / transient failures, rediscover once and retry.
+        if (_isGatt133(e)) {
+          try {
+            _services = await device.discoverServices();
+          } catch (_) {}
+        }
+      }
+    }
+    throw last ?? StateError('BLE read failed');
+  }
+
   @override
   Future<List<BleGattSessionIndexEntry>> readSessionIndex({
     required String deviceId,
   }) async {
-    final c = await _char(sessionIndexUuid);
-    if (c == null) return const <BleGattSessionIndexEntry>[];
-    for (var attempt = 0; attempt < 3; attempt++) {
-      try {
-        await Future<void>.delayed(Duration(milliseconds: 150 * (attempt + 1)));
-        final bytes = await c.read();
-        return _parseSessionIndex(bytes);
-      } catch (_) {
-        if (attempt == 2) rethrow;
-      }
+    BluetoothCharacteristic? c = await _char(sessionIndexUuid);
+    if (c == null) {
+      // One rediscovery attempt (services may not be ready yet).
+      c = await _char(sessionIndexUuid, forceDiscover: true);
     }
-    return const <BleGattSessionIndexEntry>[];
+    if (c == null) {
+      throw StateError('Session index characteristic not found. Is the paddle firmware updated?');
+    }
+    final bytes = await _readWithRetry(c);
+    return _parseSessionIndex(bytes);
   }
 
   /// Parses the draft session-index page serialized by firmware.
@@ -103,19 +128,16 @@ class FlutterBluePlusGattClient implements BleGattClient {
   BleGattSessionIndexEntry? _parseSessionIndexEntry(Uint8List bytes) {
     if (bytes.length < 96) return null;
     final bd = ByteData.sublistView(bytes);
-    // Matches firmware entry serializer:
-    // ver@0 flags@1 state@2 reserved@3 start@4 end@8 event_count@12 byte_len@16
-    // first_seq@20 last_seq@24 session_id@28(16) digest@44(16) checksum@60
     final ver = bd.getUint8(0);
     if (ver != 0) return null;
-    final flags = bd.getUint8(1);
     final state = bd.getUint8(2);
     final startMs = bd.getUint32(4, Endian.little);
-    final endMs = bd.getUint32(8, Endian.little);
     final eventCount = bd.getUint32(12, Endian.little);
     final byteLength = bd.getUint32(16, Endian.little);
     final sessionIdBytes = bytes.sublist(28, 44);
     final sessionId = sessionIdBytes.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    // Ignore all-zero session IDs (empty slot).
+    if (sessionIdBytes.every((b) => b == 0)) return null;
     final digestBytes = bytes.sublist(44, 60);
     final digest = digestBytes.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
     final stateName = switch (state) {
@@ -139,17 +161,16 @@ class FlutterBluePlusGattClient implements BleGattClient {
 
   @override
   Future<BleGattStatus> writeTransferControl(BleGattTransferCommand command) async {
-    final c = await _char(transferCtrlUuid);
+    final c = await _char(transferCtrlUuid) ?? await _char(transferCtrlUuid, forceDiscover: true);
     if (c == null) {
       return const BleGattStatus(code: BleGattStatusCode.unknown, message: 'transfer control characteristic not found');
     }
     final payload = _encodeTransferCommand(command);
-    await c.write(payload, withoutResponse: false);
-    // Read status char for real result when available.
+    await c.write(payload, withoutResponse: false).timeout(const Duration(seconds: 6));
     final s = await _char(statusUuid);
     if (s != null) {
       try {
-        final sb = await s.read();
+        final sb = await s.read().timeout(const Duration(seconds: 3));
         return _parseStatus(sb, command.sessionId, command.chunkIndex);
       } catch (_) {}
     }
@@ -157,8 +178,6 @@ class FlutterBluePlusGattClient implements BleGattClient {
   }
 
   Uint8List _encodeTransferCommand(BleGattTransferCommand command) {
-    // Draft wire format (must match firmware ble_gatt transfer-control parser).
-    // We encode a simple TLV-like binary: [op:u8][flags:u8][chunk_index:u16][offset:u32][len:u16][session_id:16 bytes]
     final out = Uint8List(32);
     final bd = ByteData.sublistView(out);
     final op = switch (command.op) {
@@ -175,7 +194,6 @@ class FlutterBluePlusGattClient implements BleGattClient {
     bd.setUint32(4, command.offsetBytes ?? 0, Endian.little);
     bd.setUint16(8, command.lengthBytes ?? command.chunkSizeHint ?? 0, Endian.little);
     bd.setUint16(10, command.resumeCursor ?? 0, Endian.little);
-    // session id: 16 bytes from hex if possible, else zero-padded ASCII.
     final sid = _sessionIdBytes(command.sessionId);
     for (var i = 0; i < 16 && i < sid.length; i++) {
       out[12 + i] = sid[i];
@@ -202,7 +220,6 @@ class FlutterBluePlusGattClient implements BleGattClient {
 
   BleGattStatus _parseStatus(List<int> bytes, String? sessionId, int? chunkIndex) {
     if (bytes.isEmpty) return BleGattStatus(code: BleGattStatusCode.ok, sessionId: sessionId, chunkIndex: chunkIndex);
-    // Draft: [code:u8][detail:u8]...
     final code = bytes[0];
     final mapped = switch (code) {
       0 => BleGattStatusCode.ok,
@@ -224,20 +241,13 @@ class FlutterBluePlusGattClient implements BleGattClient {
     required String sessionId,
     required int chunkIndex,
   }) async {
-    final c = await _char(dataChunkUuid);
+    BluetoothCharacteristic? c = await _char(dataChunkUuid);
+    c ??= await _char(dataChunkUuid, forceDiscover: true);
     if (c == null) {
-      throw StateError('data chunk characteristic not found');
+      throw StateError('Data chunk characteristic not found');
     }
-    for (var attempt = 0; attempt < 3; attempt++) {
-      try {
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        final bytes = await c.read();
-        return _parseDataChunk(bytes, deviceId: deviceId, sessionId: sessionId, requestedChunkIndex: chunkIndex);
-      } catch (_) {
-        if (attempt == 2) rethrow;
-      }
-    }
-    throw StateError('data chunk read failed');
+    final bytes = await _readWithRetry(c, attempts: 4);
+    return _parseDataChunk(bytes, deviceId: deviceId, sessionId: sessionId, requestedChunkIndex: chunkIndex);
   }
 
   BleGattDataChunk _parseDataChunk(
@@ -248,7 +258,6 @@ class FlutterBluePlusGattClient implements BleGattClient {
   }) {
     final b = Uint8List.fromList(bytes);
     if (b.length < 12) {
-      // Not a framed chunk; treat raw bytes as payload (real bytes, no fake metadata).
       return BleGattDataChunk(
         deviceId: deviceId,
         sessionId: sessionId,
@@ -256,11 +265,10 @@ class FlutterBluePlusGattClient implements BleGattClient {
         offsetBytes: 0,
         lengthBytes: b.length,
         payload: b,
-        isLast: false,
+        isLast: b.isEmpty,
       );
     }
     final bd = ByteData.sublistView(b);
-    // Draft chunk header guess: ver(u8), flags(u8), chunk_index(u16), offset(u32), payload_len(u16), crc16(u16) = 12 bytes
     final ver = bd.getUint8(0);
     if (ver != 0) {
       return BleGattDataChunk(
