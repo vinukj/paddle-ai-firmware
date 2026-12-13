@@ -135,47 +135,44 @@ void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   Serial.println(reason, HEX);
 }
 
+static uint8_t g_readBuf[512];
+
 void read_device_info(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
   (void)conn_hdl; (void)request;
-  uint8_t buf[PADDLE_BLE_DEVICE_INFO_SERIALIZED_MAX];
-  memset(buf, 0, sizeof(buf));
+  memset(g_readBuf, 0, 64);
   size_t out_len = 0;
-  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_DEVICE_INFO, 0, buf, sizeof(buf), &out_len);
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_DEVICE_INFO, 0, g_readBuf, 64, &out_len);
   if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
-    chr->write(buf, out_len);
+    chr->write(g_readBuf, out_len);
   } else {
-    chr->write(buf, sizeof(buf) > 16 ? 16 : sizeof(buf));
+    chr->write(g_readBuf, 16);
   }
 }
 
 void read_session_index(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
   (void)conn_hdl;
   uint16_t offset = request ? request->offset : 0;
-  uint8_t buf[PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX];
-  memset(buf, 0, sizeof(buf));
+  memset(g_readBuf, 0, sizeof(g_readBuf));
   size_t out_len = 0;
-  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, offset, buf, sizeof(buf), &out_len);
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, offset, g_readBuf, sizeof(g_readBuf), &out_len);
   if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
-    chr->write(buf, out_len);
+    chr->write(g_readBuf, out_len);
   } else {
     // Always reply to avoid GATT read errors (e.g. Android GATT_ERROR 133).
-    // Return an empty draft page header: ver=0,count=0,checksum placeholder.
     uint8_t empty[14] = {0};
-    // ver(0)=0, flags(1)=0, total(2-3)=0, offset(4-5)=0, count(6-7)=0, reserved(8-11)=0, checksum(12-13)=0
     chr->write(empty, sizeof(empty));
   }
 }
 
 void read_status_error(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
   (void)conn_hdl; (void)request;
-  uint8_t buf[64];
-  memset(buf, 0, sizeof(buf));
+  memset(g_readBuf, 0, 64);
   size_t out_len = 0;
-  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_STATUS_ERROR, 0, buf, sizeof(buf), &out_len);
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_STATUS_ERROR, 0, g_readBuf, 64, &out_len);
   if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
-    chr->write(buf, out_len);
+    chr->write(g_readBuf, out_len);
   } else {
-    chr->write(buf, 4);
+    chr->write(g_readBuf, 4);
   }
 }
 
@@ -188,12 +185,11 @@ static void refresh_ble_session_source() {
   (void)paddle_ble_transfer_attach_session_file_source(g_mgr.config.header.device_session_uuid, &g_sf);
 
   // Also publish session index as a plain readable value (more reliable than authorize callback on some stacks).
-  uint8_t buf[PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX];
-  memset(buf, 0, sizeof(buf));
+  memset(g_readBuf, 0, sizeof(g_readBuf));
   size_t out_len = 0;
-  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, 0, buf, sizeof(buf), &out_len);
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, 0, g_readBuf, sizeof(g_readBuf), &out_len);
   if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
-    chrSessionIndex.write(buf, out_len);
+    chrSessionIndex.write(g_readBuf, out_len);
   } else {
     uint8_t empty[14] = {0};
     chrSessionIndex.write(empty, sizeof(empty));

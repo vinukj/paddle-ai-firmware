@@ -778,7 +778,7 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
     if (!char_uuid || !out || !out_len) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     if (!g_ble.initialized) return PADDLE_BLE_GATT_STATUS_BUSY;
 
-    uint8_t scratch[PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX];
+    static uint8_t scratch[PADDLE_BLE_SESSION_INDEX_PAGE_SERIALIZED_MAX];
     size_t value_len = 0;
     paddle_ble_gatt_status_t st = PADDLE_BLE_GATT_STATUS_NOT_FOUND;
 
