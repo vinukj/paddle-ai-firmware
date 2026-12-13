@@ -342,8 +342,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<bool> _ensureConnected() async {
     if (_device != null && _dataChar != null) return true;
+    // Clean stale state after BLE toggle/disconnect.
+    await _cleanupConnection();
     await _startScan();
     return _device != null && _dataChar != null;
+  }
+
+  Future<void> _cleanupConnection() async {
+    try { await _notifySub?.cancel(); } catch (_) {}
+    _notifySub = null;
+    try { await _connSub?.cancel(); } catch (_) {}
+    _connSub = null;
+    final d = _device;
+    _device = null;
+    _dataChar = null;
+    if (d != null) {
+      try { await d.disconnect(); } catch (_) {}
+    }
+    try { await FlutterBluePlus.stopScan(); } catch (_) {}
   }
 
   Future<void> _oneTapConnectSyncStart() async {
@@ -476,9 +492,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
     try {
       if (Platform.isAndroid) {
+        // ignore: deprecated_member_use
         await FlutterBluePlus.turnOn();
       }
     } catch (_) {}
+    // Wait briefly for adapter after BLE toggle.
+    try {
+      await FlutterBluePlus.adapterState
+          .where((s) => s == BluetoothAdapterState.on)
+          .first
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
     await _scanSub?.cancel();
     final completer = Completer<BluetoothDevice?>();
     _scanSub = FlutterBluePlus.scanResults.listen((results) async {
@@ -511,13 +536,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
     try { await FlutterBluePlus.stopScan(); } catch (_) {}
 
     if (found != null) {
-      await _connect(found);
+      try {
+        await _connect(found);
+      } catch (e) {
+        // One retry after stale connect timeout.
+        _setPhase('Connection timed out. Retrying...');
+        await _cleanupConnection();
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        final found2 = await _scanOnce();
+        if (found2 != null) {
+          await _connect(found2);
+        } else {
+          rethrow;
+        }
+      }
     } else {
       if (mounted) {
         setState(() {
           _status = 'Scan finished. Device not found.';
         });
       }
+    }
+  }
+
+  Future<BluetoothDevice?> _scanOnce() async {
+    try { await FlutterBluePlus.stopScan(); } catch (_) {}
+    await _scanSub?.cancel();
+    final completer = Completer<BluetoothDevice?>();
+    _scanSub = FlutterBluePlus.scanResults.listen((results) async {
+      for (final r in results) {
+        final name = r.device.platformName.isNotEmpty ? r.device.platformName : r.advertisementData.advName;
+        final advertisesService = r.advertisementData.serviceUuids.contains(serviceUuid);
+        if (name == targetName || advertisesService) {
+          if (!completer.isCompleted) completer.complete(r.device);
+          try { await FlutterBluePlus.stopScan(); } catch (_) {}
+          break;
+        }
+      }
+    });
+    try { await FlutterBluePlus.startScan(timeout: const Duration(seconds: 10)); } catch (_) { return null; }
+    try {
+      return await completer.future.timeout(const Duration(seconds: 10), onTimeout: () => null);
+    } catch (_) {
+      return null;
+    } finally {
+      try { await FlutterBluePlus.stopScan(); } catch (_) {}
     }
   }
 
@@ -777,13 +840,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
     final hasLiveData = connected && _deviceSessionActive;
     final liveMetrics = DeterministicMetrics.fromEvents(_recordedEvents.isNotEmpty ? _recordedEvents : _liveEvents);
+    final hasUnsyncedLive = !hasLiveData && (_recordedEvents.isNotEmpty || _liveEvents.isNotEmpty);
+    final fallbackMetrics = hasUnsyncedLive ? liveMetrics : _lastMetrics;
     final displayIsLive = hasLiveData;
-    final displayHits = hasLiveData ? liveHits : _lastMetrics.candidateCount;
-    final displayRate = hasLiveData ? liveEventsPerMin : _lastMetrics.eventsPerMinute;
+    final displayHits = hasLiveData ? liveHits : (hasUnsyncedLive ? math.max(_firmwareEventCount, _phoneHitCandidates) : _lastMetrics.candidateCount);
+    final displayRate = hasLiveData ? liveEventsPerMin : fallbackMetrics.eventsPerMinute;
     final displayIntensity = hasLiveData
         ? (liveMetrics.avgIntensityProxy > 0 ? liveMetrics.avgIntensityProxy : liveIntensity)
-        : _lastMetrics.avgIntensityProxy;
-    final displayPerformance = hasLiveData ? liveMetrics.performanceScore : _lastMetrics.performanceScore;
+        : fallbackMetrics.avgIntensityProxy;
+    final displayPerformance = hasLiveData ? liveMetrics.performanceScore : fallbackMetrics.performanceScore;
 
     final primaryAction = _primaryAction(connected);
 
@@ -818,7 +883,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           Text(
             displayIsLive
                 ? 'Live from real sensor data. Hit count uses IMU + sound confirmation (DRAFT).'
-                : 'Showing your last synced session. Connect and sync to update.',
+                : (hasUnsyncedLive
+                    ? 'Showing unsynced live data from this phone session. Connect & Sync to save device session.'
+                    : 'Showing your last synced session. Connect and sync to update.'),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 10),
