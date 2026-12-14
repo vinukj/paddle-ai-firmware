@@ -281,6 +281,11 @@ static QspiSectorCache g_qcache;
 
 static bool qspiCacheFlush() {
   if (!g_qcache.loaded || !g_qcache.dirty) return true;
+  if (g_qcache.sector == 0) {
+    Serial.print("FLUSH0 cache240_245=");
+    for (int i = 240; i < 246; ++i) { if (g_qcache.cache[i] < 16) Serial.print('0'); Serial.print(g_qcache.cache[i], HEX); }
+    Serial.println();
+  }
   const uint32_t base = g_qcache.sector * kQspiSectorSize;
   if (!qspiEraseSector(kQspiRegionAddr + base)) return false;
   if (!qspiWriteAt(base, g_qcache.cache, kQspiSectorSize)) return false;
