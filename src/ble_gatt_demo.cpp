@@ -370,7 +370,24 @@ static bool loadPersistedSession() {
   g_qcache.fresh = false;
   g_qcache.sector = 0xFFFFFFFFu;
   if (paddle_session_file_init_flash(&g_sf, &g_qspiIo, kQspiRegionSize) != PADDLE_JOURNAL_OK) return false;
+  { // DEBUG frame scan
+    uint32_t spos = 0;
+    for (int i = 0; i < 8; ++i) {
+      paddle_session_frame_view_t fv;
+      auto fst = paddle_session_file_read_frame(&g_sf, spos, &fv);
+      Serial.print("FRAME @"); Serial.print(spos);
+      Serial.print(" st="); Serial.print((int)fst);
+      Serial.print(" type="); Serial.print((int)fv.type);
+      Serial.print(" len="); Serial.print(fv.payload_len);
+      Serial.print(" seq="); Serial.println(fv.seq_or_id);
+      if (fst != PADDLE_JOURNAL_OK) break;
+      spos += fv.frame_size;
+    }
+  }
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
+  Serial.print("RECOVERDBG write="); Serial.print(g_sf.write_pos);
+  Serial.print(" committed="); Serial.print(g_sf.committed_pos);
+  Serial.print(" events="); Serial.println(g_sf.event_count);
   return g_sf.write_pos > 0;
 }
 
