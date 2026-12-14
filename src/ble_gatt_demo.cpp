@@ -205,7 +205,7 @@ static bool qspiInit() {
   config.phy_if.sck_delay = 5;
   config.phy_if.dpmen = false;
   config.phy_if.spi_mode = NRF_QSPI_MODE_0;
-  config.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV32; // 1MHz (marginal reads at 2MHz observed)
+  config.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV16; // 2MHz (slowest available)
   config.irq_priority = 6;
   return nrfx_qspi_init(&config, NULL, NULL) == NRFX_SUCCESS;
 }
