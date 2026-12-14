@@ -785,7 +785,9 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
     if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_DEVICE_INFO)) {
         st = serialize_device_info_draft(scratch, sizeof(scratch), &value_len, &g_ble.device_info);
     } else if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_SESSION_INDEX)) {
-        paddle_ble_session_index_page_t page;
+        /* Static: page holds 8 entries (~0.6KB); handle_read runs on the
+         * small BLE callback task stack as well as the loop task. */
+        static paddle_ble_session_index_page_t page;
         paddle_ble_session_index_query_t q;
         memset(&q, 0, sizeof(q));
         q.requested_offset = g_ble.session_index.oldest_index;

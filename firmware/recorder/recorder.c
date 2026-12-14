@@ -170,8 +170,12 @@ paddle_recorder_status_t paddle_recorder_feed_sample(paddle_recorder_t *rec,
         return PADDLE_RECORDER_OK;
     }
 
-    /* 3) Build draft feature window from ring buffer samples (TBD pre/post). */
-    paddle_imu_sample_t window_samples[PADDLE_RECORDER_MAX_RING_SAMPLES];
+    /* 3) Build draft feature window from ring buffer samples (TBD pre/post).
+     * Static: 512 samples * 24B = 12KB must NOT live on the task stack
+     * (loop task stack is only 4KB on this core; stack alloc overflows
+     * and crashes the device on the first detected candidate).
+     * feed_sample is only called from the single loop task. */
+    static paddle_imu_sample_t window_samples[PADDLE_RECORDER_MAX_RING_SAMPLES];
     size_t window_count = recorder_copy_window_samples(
         &rec->ring, window.start_seq, window.end_seq,
         window_samples, PADDLE_RECORDER_MAX_RING_SAMPLES);

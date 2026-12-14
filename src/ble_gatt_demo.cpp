@@ -126,15 +126,13 @@ void connect_callback(uint16_t conn_handle) {
   (void)conn_handle;
   g_connected = true;
   paddle_ble_gatt_set_connected(true);
-  Serial.println("BLE_CONNECTED");
 }
 
 void disconnect_callback(uint16_t conn_handle, uint8_t reason) {
   (void)conn_handle;
   g_connected = false;
   paddle_ble_gatt_set_connected(false);
-  Serial.print("BLE_DISCONNECTED reason=0x");
-  Serial.println(reason, HEX);
+  (void)reason;
 }
 
 static uint8_t g_readBuf[512];
@@ -154,19 +152,15 @@ void read_device_info(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_r
 void read_session_index(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
   (void)conn_hdl;
   uint16_t offset = request ? request->offset : 0;
-  Serial.print("READ_SESSION_INDEX offset="); Serial.println(offset);
   memset(g_readBuf, 0, sizeof(g_readBuf));
   size_t out_len = 0;
   auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_SESSION_INDEX, offset, g_readBuf, sizeof(g_readBuf), &out_len);
-  Serial.print("READ_SESSION_INDEX st="); Serial.print((int)st); Serial.print(" len="); Serial.println((int)out_len);
   if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
     chr->write(g_readBuf, out_len);
-    Serial.println("READ_SESSION_INDEX replied OK");
   } else {
     // Always reply to avoid GATT read errors (e.g. Android GATT_ERROR 133).
     uint8_t empty[14] = {0};
     chr->write(empty, sizeof(empty));
-    Serial.println("READ_SESSION_INDEX replied EMPTY");
   }
 }
 
@@ -264,11 +258,9 @@ void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *dat
     const uint8_t op = data[0];
     if (op == 0x10) { // START SESSION (defer to loop to avoid race/crash in BLE callback)
       g_cmdStartRequested = true;
-      Serial.println("CMD_START_SESSION_REQUESTED");
       return;
     } else if (op == 0x11) { // STOP SESSION
       g_cmdStopRequested = true;
-      Serial.println("CMD_STOP_SESSION_REQUESTED");
       return;
     }
   }
@@ -326,7 +318,7 @@ void setup() {
   }
 
   // Real on-device recorder (RAM-backed). DRAFT/TBD thresholds.
-  if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) &&
+  if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) == PADDLE_JOURNAL_OK &&
       paddle_session_recorder_manager_init(&g_mgr) &&
       paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf) == PADDLE_SESSION_RECORDER_OK) {
     paddle_candidate_detector_config_t det = {};
@@ -525,8 +517,7 @@ void loop() {
         if (g_requireImuAndSound && !micConfirmed) {
           Serial.print("EVENT_SUPPRESSED_NO_SOUND count=");
           Serial.println(info.event_count);
-          refresh_ble_session_source();
-        } else {
+          } else {
         uint8_t e[20] = {0};
         e[0] = 2;
         put_u16_le(e + 1, (uint16_t)(info.event_count & 0xFFFF));
@@ -567,7 +558,6 @@ void loop() {
         Serial.print(micRms);
         Serial.print(" micConfirmed=");
         Serial.println(micConfirmed ? 1 : 0);
-        refresh_ble_session_source();
         }
       }
     }
