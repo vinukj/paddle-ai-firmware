@@ -86,18 +86,18 @@ typedef struct {
     uint16_t follow_through_duration_ms; /* TBD algorithm-defined */
 
     int16_t peak_accel_mg[3];
-    int16_t peak_gyro_mdps[3];
+    int32_t peak_gyro_mdps[3];
     uint16_t accel_rms_mg[3];   /* mg, integer RMS over window */
-    uint16_t gyro_rms_mdps[3];  /* mdps, integer RMS over window */
+    uint32_t gyro_rms_mdps[3];  /* mdps, integer RMS over window */
     uint16_t peak_jerk_proxy;   /* max L1 accel delta between consecutive samples (mg/sample, dt TBD) */
 
     /* Derived magnitudes (real, deterministic). Useful for analytics/BLE summaries.
      * accel_peak_mag_mg / gyro_peak_mag_mdps: L2 magnitude of the per-axis peak vector (mg/mdps).
      * accel_rms_mag_mg / gyro_rms_mag_mdps: L2 magnitude of per-axis RMS components (mg/mdps). */
     uint16_t accel_peak_mag_mg;
-    uint16_t gyro_peak_mag_mdps;
+    uint32_t gyro_peak_mag_mdps;
     uint16_t accel_rms_mag_mg;
-    uint16_t gyro_rms_mag_mdps;
+    uint32_t gyro_rms_mag_mdps;
 
     int16_t attitude_delta_deg_x10[3]; /* TBD: relative only, yaw drift-prone, naive integration */
     uint16_t audio_envelope_peak;      /* real derived mic envelope peak (no raw audio) or 0 if unavailable */

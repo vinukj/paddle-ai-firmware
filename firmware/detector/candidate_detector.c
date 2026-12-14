@@ -6,6 +6,10 @@ static uint32_t abs_i16(int16_t v) {
     return (v < 0) ? (uint32_t)(-(int32_t)v) : (uint32_t)v;
 }
 
+static uint32_t abs_i32(int32_t v) {
+    return v < 0 ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
+}
+
 static bool sample_crosses_threshold(const paddle_candidate_detector_config_t *cfg,
                                      const paddle_imu_sample_t *sample) {
     /* TBD: real detector should use a validated metric (magnitude, energy,
@@ -16,7 +20,7 @@ static bool sample_crosses_threshold(const paddle_candidate_detector_config_t *c
             return true;
         }
         if (cfg->gyro_threshold_mdps > 0 &&
-            abs_i16(sample->gyro_mdps[i]) >= cfg->gyro_threshold_mdps) {
+            abs_i32(sample->gyro_mdps[i]) >= cfg->gyro_threshold_mdps) {
             return true;
         }
     }

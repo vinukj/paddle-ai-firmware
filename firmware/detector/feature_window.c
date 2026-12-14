@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-static uint16_t isqrt_u64(uint64_t x) {
+static uint64_t isqrt_u64_raw(uint64_t x) {
     /* Integer sqrt (deterministic). Returns floor(sqrt(x)). */
     uint64_t res = 0;
     uint64_t bit = (uint64_t)1 << 62;
@@ -16,8 +16,21 @@ static uint16_t isqrt_u64(uint64_t x) {
         }
         bit >>= 2;
     }
-    if (res > 0xFFFFu) res = 0xFFFFu;
-    return (uint16_t)res;
+    return res;
+}
+
+static uint16_t isqrt_u64(uint64_t x) {
+    uint64_t r = isqrt_u64_raw(x);
+    return r > 0xFFFFu ? 0xFFFFu : (uint16_t)r;
+}
+
+static uint32_t abs_i32_u32(int32_t v) {
+    return v < 0 ? (uint32_t)(-(int64_t)v) : (uint32_t)v;
+}
+
+static uint32_t magnitude3_u32(uint32_t a, uint32_t b, uint32_t c) {
+    uint64_t sum = (uint64_t)a * (uint64_t)a + (uint64_t)b * (uint64_t)b + (uint64_t)c * (uint64_t)c;
+    return (uint32_t)isqrt_u64_raw(sum);
 }
 
 static uint16_t abs_i16_u16(int16_t v) {
@@ -67,9 +80,9 @@ paddle_feature_status_t paddle_feature_window_extract(
 
     /* Peak (signed value with max abs) and RMS accumulators per axis. */
     int16_t peak_accel[3] = {0, 0, 0};
-    int16_t peak_gyro[3] = {0, 0, 0};
+    int32_t peak_gyro[3] = {0, 0, 0};
     uint16_t peak_accel_abs[3] = {0, 0, 0};
-    uint16_t peak_gyro_abs[3] = {0, 0, 0};
+    uint32_t peak_gyro_abs[3] = {0, 0, 0};
     uint64_t sumsq_accel[3] = {0, 0, 0};
     uint64_t sumsq_gyro[3] = {0, 0, 0};
 
@@ -81,11 +94,11 @@ paddle_feature_status_t paddle_feature_window_extract(
     for (size_t i = 0; i < n; ++i) {
         for (int axis = 0; axis < 3; ++axis) {
             const int16_t av = s[i].accel_mg[axis];
-            const int16_t gv = s[i].gyro_mdps[axis];
+            const int32_t gv = s[i].gyro_mdps[axis];
             const uint16_t aav = abs_i16_u16(av);
-            const uint16_t gav = abs_i16_u16(gv);
+            const uint32_t gav = abs_i32_u32(gv);
 
-            if (av == INT16_MIN || av == INT16_MAX || gv == INT16_MIN || gv == INT16_MAX) {
+            if (av == INT16_MIN || av == INT16_MAX || gav >= 2000000u) {
                 qf |= PADDLE_FEATURE_QF_CLIPPING_SUSPECTED;
             }
 
@@ -99,7 +112,7 @@ paddle_feature_status_t paddle_feature_window_extract(
             }
 
             sumsq_accel[axis] += (uint32_t)aav * (uint32_t)aav;
-            sumsq_gyro[axis] += (uint32_t)gav * (uint32_t)gav;
+            sumsq_gyro[axis] += (uint64_t)gav * (uint64_t)gav;
         }
 
         if (i > 0) {
@@ -145,7 +158,7 @@ paddle_feature_status_t paddle_feature_window_extract(
         out->peak_accel_mg[axis] = peak_accel[axis];
         out->peak_gyro_mdps[axis] = peak_gyro[axis];
         out->accel_rms_mg[axis] = isqrt_u64(sumsq_accel[axis] / (uint64_t)n);
-        out->gyro_rms_mdps[axis] = isqrt_u64(sumsq_gyro[axis] / (uint64_t)n);
+        out->gyro_rms_mdps[axis] = (uint32_t)(isqrt_u64_raw(sumsq_gyro[axis] / (uint64_t)n) & 0xFFFFFFFFu);
         out->attitude_delta_deg_x10[axis] = clamp_i32_to_i16(attitude_x10[axis]);
     }
 
@@ -153,11 +166,11 @@ paddle_feature_status_t paddle_feature_window_extract(
     out->accel_peak_mag_mg = magnitude3_u16(abs_i16_u16(out->peak_accel_mg[0]),
                                             abs_i16_u16(out->peak_accel_mg[1]),
                                             abs_i16_u16(out->peak_accel_mg[2]));
-    out->gyro_peak_mag_mdps = magnitude3_u16(abs_i16_u16(out->peak_gyro_mdps[0]),
-                                             abs_i16_u16(out->peak_gyro_mdps[1]),
-                                             abs_i16_u16(out->peak_gyro_mdps[2]));
+    out->gyro_peak_mag_mdps = magnitude3_u32(abs_i32_u32(out->peak_gyro_mdps[0]),
+                                             abs_i32_u32(out->peak_gyro_mdps[1]),
+                                             abs_i32_u32(out->peak_gyro_mdps[2]));
     out->accel_rms_mag_mg = magnitude3_u16(out->accel_rms_mg[0], out->accel_rms_mg[1], out->accel_rms_mg[2]);
-    out->gyro_rms_mag_mdps = magnitude3_u16(out->gyro_rms_mdps[0], out->gyro_rms_mdps[1], out->gyro_rms_mdps[2]);
+    out->gyro_rms_mag_mdps = magnitude3_u32(out->gyro_rms_mdps[0], out->gyro_rms_mdps[1], out->gyro_rms_mdps[2]);
 
     out->peak_jerk_proxy = clamp_u32_to_u16(peak_jerk);
 

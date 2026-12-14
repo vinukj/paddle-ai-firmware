@@ -26,7 +26,7 @@ extern "C" {
 typedef struct {
     uint32_t timestamp_us; /* TBD: monotonic timebase/resolution */
     int16_t accel_mg[3];   /* TBD: raw or scaled units; axis map TBD */
-    int16_t gyro_mdps[3];  /* TBD: raw or scaled units; axis map TBD */
+    int32_t gyro_mdps[3];  /* mdps; int32 range needed for real swings (up to +-2000 dps) */
     uint32_t seq;          /* Monotonic sample sequence for gap detection */
     uint16_t flags;        /* TBD: saturation/gap/validity bits */
 } paddle_imu_sample_t;

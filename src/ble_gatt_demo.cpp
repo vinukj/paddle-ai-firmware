@@ -603,9 +603,12 @@ void loop() {
     int16_t ax = (int16_t)(imu.readFloatAccelX() * 1000.0f);
     int16_t ay = (int16_t)(imu.readFloatAccelY() * 1000.0f);
     int16_t az = (int16_t)(imu.readFloatAccelZ() * 1000.0f);
-    int16_t gx = (int16_t)(imu.readFloatGyroX() * 1000.0f);
-    int16_t gy = (int16_t)(imu.readFloatGyroY() * 1000.0f);
-    int16_t gz = (int16_t)(imu.readFloatGyroZ() * 1000.0f);
+    // Gyro in mdps needs int32: real swings reach ~2000 dps, far beyond
+    // the int16 mdps range (+-32.767 dps) which saturated every swing.
+    auto clampI32 = [](int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : (v > hi ? hi : v); };
+    int32_t gx = clampI32((int32_t)(imu.readFloatGyroX() * 1000.0f), -2000000, 2000000);
+    int32_t gy = clampI32((int32_t)(imu.readFloatGyroY() * 1000.0f), -2000000, 2000000);
+    int32_t gz = clampI32((int32_t)(imu.readFloatGyroZ() * 1000.0f), -2000000, 2000000);
 
     // Detector diagnostics (peak-hold since last print): proves whether
     // real swings cross thresholds, and in what units the IMU reports.
@@ -666,9 +669,10 @@ void loop() {
       put_i16_le(p + 5, ax);
       put_i16_le(p + 7, ay);
       put_i16_le(p + 9, az);
-      put_i16_le(p + 11, gx);
-      put_i16_le(p + 13, gy);
-      put_i16_le(p + 15, gz);
+      auto sat16 = [](int32_t v) -> int16_t { return v > 32767 ? 32767 : (v < -32768 ? -32768 : (int16_t)v); };
+      put_i16_le(p + 11, sat16(gx));
+      put_i16_le(p + 13, sat16(gy));
+      put_i16_le(p + 15, sat16(gz));
       put_u16_le(p + 17, g_seq++);
       p[19] = micRmsU8();
       chrLiveStream.notify(p, sizeof(p));
@@ -676,7 +680,7 @@ void loop() {
 
       // Type 2: real event metrics when new candidate detected (from recorded event features).
       paddle_session_file_info_t info = {};
-      if (g_recorder_ok && paddle_session_file_get_info(&g_sf, &info) && info.event_count != g_lastEventCount) {
+      if (g_recorder_ok && paddle_session_file_get_info(&g_sf, &info) == PADDLE_JOURNAL_OK && info.event_count != g_lastEventCount) {
         g_lastEventCount = info.event_count;
         const paddle_recorder_t *rec = paddle_session_recorder_manager_recorder(&g_mgr);
         const paddle_candidate_event_v0_t *ev = (rec && rec->has_last_event) ? &rec->last_event : NULL;
@@ -695,7 +699,7 @@ void loop() {
         const uint16_t durMs = ev ? ev->total_event_duration_ms : 0;
         const uint16_t accelPeakMag = feat ? feat->accel_peak_mag_mg
           : mag3_u16(abs16(ax), abs16(ay), abs16(az));
-        const uint16_t gyroPeakMag = feat ? feat->gyro_peak_mag_mdps
+        const uint16_t gyroPeakMag = feat ? (feat->gyro_peak_mag_mdps > 0xFFFFu ? 0xFFFFu : (uint16_t)feat->gyro_peak_mag_mdps)
           : mag3_u16(abs16(gx), abs16(gy), abs16(gz));
         const uint16_t accelRmsMag = feat ? feat->accel_rms_mag_mg : accelPeakMag;
         const uint16_t jerk = ev ? ev->peak_jerk_proxy_raw : 0;

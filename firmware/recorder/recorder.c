@@ -109,9 +109,9 @@ void paddle_recorder_build_event(const paddle_recorder_t *rec,
         out_event->forward_phase_duration_ms = features->forward_duration_ms;
         out_event->follow_through_duration_ms = features->follow_through_duration_ms;
         for (int i = 0; i < 3; ++i) {
-            out_event->peak_gyro_xyz[i] = features->peak_gyro_mdps[i];
+            out_event->peak_gyro_xyz[i] = clamp_i16_i32(features->peak_gyro_mdps[i]);
             out_event->peak_accel_xyz[i] = features->peak_accel_mg[i];
-            out_event->gyro_rms_xyz[i] = features->gyro_rms_mdps[i];
+            out_event->gyro_rms_xyz[i] = features->gyro_rms_mdps[i] > 0xFFFFu ? 0xFFFFu : (uint16_t)features->gyro_rms_mdps[i];
             out_event->accel_rms_xyz[i] = features->accel_rms_mg[i];
             out_event->attitude_delta_xyz[i] = features->attitude_delta_deg_x10[i];
         }
@@ -126,7 +126,6 @@ void paddle_recorder_build_event(const paddle_recorder_t *rec,
 
     /* CRC is computed by paddle_candidate_event_v0_encode (CCITT-FALSE placeholder, DRAFT/TBD). */
     out_event->crc16 = 0;
-    (void)clamp_i16_i32;
 }
 
 /*
