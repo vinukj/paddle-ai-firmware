@@ -173,6 +173,21 @@ void read_session_index(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt
   }
 }
 
+void read_data_chunk(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
+  (void)conn_hdl;
+  uint16_t offset = request ? request->offset : 0;
+  memset(g_readBuf, 0, sizeof(g_readBuf));
+  size_t out_len = 0;
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_DATA_CHUNK, offset, g_readBuf, sizeof(g_readBuf), &out_len);
+  if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
+    chr->write(g_readBuf, out_len);
+  } else {
+    // Always reply (empty packet parses as empty last chunk on phone).
+    uint8_t empty[12] = {0};
+    chr->write(empty, sizeof(empty));
+  }
+}
+
 void read_status_error(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
   (void)conn_hdl; (void)request;
   memset(g_readBuf, 0, 64);
@@ -515,6 +530,7 @@ void setup() {
   chrDataChunk.setProperties(CHR_PROPS_NOTIFY | CHR_PROPS_READ);
   chrDataChunk.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   chrDataChunk.setMaxLen(244);
+  chrDataChunk.setReadAuthorizeCallback(read_data_chunk);
   chrDataChunk.begin();
 
   chrLiveStream.setProperties(CHR_PROPS_NOTIFY);
@@ -630,6 +646,12 @@ void loop() {
     }
 
     if (g_connected) {
+      // Pause live type-1 flood during chunk transfer: continuous
+      // notifications starve ATT read responses (Android GATT 133).
+      paddle_ble_transfer_status_t tstat;
+      paddle_ble_get_transfer_status(&tstat);
+      const bool transferring = (tstat.sync_state == PADDLE_BLE_SYNC_TRANSFERRING);
+      if (!transferring) {
       // Type 1: live IMU + mic RMS (byte19)
       uint8_t p[20] = {0};
       p[0] = 1;
@@ -643,6 +665,7 @@ void loop() {
       put_u16_le(p + 17, g_seq++);
       p[19] = micRmsU8();
       chrLiveStream.notify(p, sizeof(p));
+      } // !transferring
 
       // Type 2: real event metrics when new candidate detected (from recorded event features).
       paddle_session_file_info_t info = {};
