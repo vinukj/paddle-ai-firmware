@@ -232,7 +232,9 @@ static bool qspiWriteAt(uint32_t pos, const uint8_t *data, uint32_t len) {
     uint32_t chunk = 256u - pageOff;
     if (chunk > len) chunk = len;
     memcpy(g_qspiBounce, data, chunk);
-    nrfx_err_t werr = nrfx_qspi_write(g_qspiBounce, chunk, kQspiRegionAddr + pos);
+    uint32_t writeLen = (chunk + 3u) & ~3u;
+    if (writeLen > chunk) memset(g_qspiBounce + chunk, 0xFF, writeLen - chunk);
+    nrfx_err_t werr = nrfx_qspi_write(g_qspiBounce, writeLen, kQspiRegionAddr + pos);
     if (werr != NRFX_SUCCESS) {
       Serial.print("QSPI_WRITE_FAIL pos="); Serial.print(pos);
       Serial.print(" len="); Serial.print(chunk);
@@ -259,7 +261,11 @@ static bool qspiWriteAt(uint32_t pos, const uint8_t *data, uint32_t len) {
 static bool qspiReadAt(uint32_t pos, uint8_t *out, uint32_t len) {
   while (len > 0) {
     uint32_t chunk = len > 256u ? 256u : len;
-    if (nrfx_qspi_read(g_qspiBounce, chunk, kQspiRegionAddr + pos) != NRFX_SUCCESS) return false;
+    // QSPI transfers are word-based: non-multiple-of-4 lengths return
+    // garbage in the tail bytes. Read rounded up, copy only `chunk`.
+    uint32_t readLen = (chunk + 3u) & ~3u;
+    if (readLen > 256u) readLen = 256u;
+    if (nrfx_qspi_read(g_qspiBounce, readLen, kQspiRegionAddr + pos) != NRFX_SUCCESS) return false;
     memcpy(out, g_qspiBounce, chunk);
     pos += chunk; out += chunk; len -= chunk;
   }
@@ -392,36 +398,7 @@ static bool loadPersistedSession() {
   g_qcache.fresh = false;
   g_qcache.sector = 0xFFFFFFFFu;
   if (paddle_session_file_init_flash(&g_sf, &g_qspiIo, kQspiRegionSize) != PADDLE_JOURNAL_OK) return false;
-  { // DEBUG byte compare direct vs io at 216
-    static uint8_t db1[40] __attribute__((aligned(4)));
-    static uint8_t db2[40] __attribute__((aligned(4)));
-    (void)qspiReadAt(216, db1, 30);
-    (void)g_qspiIo.read(g_qspiIo.ctx, 216, db2, 30);
-    Serial.print("DIRECT216=");
-    for (int i = 0; i < 30; ++i) { if (db1[i] < 16) Serial.print('0'); Serial.print(db1[i], HEX); }
-    Serial.println();
-    Serial.print("IO216=");
-    for (int i = 0; i < 30; ++i) { if (db2[i] < 16) Serial.print('0'); Serial.print(db2[i], HEX); }
-    Serial.println();
-  }
-  { // DEBUG frame scan
-    uint32_t spos = 0;
-    for (int i = 0; i < 8; ++i) {
-      paddle_session_frame_view_t fv;
-      auto fst = paddle_session_file_read_frame(&g_sf, spos, &fv);
-      Serial.print("FRAME @"); Serial.print(spos);
-      Serial.print(" st="); Serial.print((int)fst);
-      Serial.print(" type="); Serial.print((int)fv.type);
-      Serial.print(" len="); Serial.print(fv.payload_len);
-      Serial.print(" seq="); Serial.println(fv.seq_or_id);
-      if (fst != PADDLE_JOURNAL_OK) break;
-      spos += fv.frame_size;
-    }
-  }
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
-  Serial.print("RECOVERDBG write="); Serial.print(g_sf.write_pos);
-  Serial.print(" committed="); Serial.print(g_sf.committed_pos);
-  Serial.print(" events="); Serial.println(g_sf.event_count);
   return g_sf.write_pos > 0;
 }
 
@@ -809,24 +786,6 @@ void loop() {
     prevDeleted = ts.deleted;
     refresh_ble_session_source();
     (void)qspiCacheFlushPublic();
-    { // DEBUG: watch frame-CRC bytes at 244 in flash (5 repeated reads)
-      static uint8_t dbg[30] __attribute__((aligned(4)));
-      for (int rep = 0; rep < 5; ++rep) {
-        if (g_persistOk && qspiReadAt(240, dbg, 8)) {
-          Serial.print("R244=");
-          for (int i = 0; i < 8; ++i) { if (dbg[i] < 16) Serial.print('0'); Serial.print(dbg[i], HEX); }
-          Serial.println();
-        }
-      }
-      if (g_persistOk && qspiReadAt(216, dbg, 30)) {
-        Serial.print("FLASH244=");
-        for (int i = 26; i < 30; ++i) { if (dbg[i] < 16) Serial.print('0'); Serial.print(dbg[i], HEX); }
-        Serial.print(" cache=")
-        ;
-        Serial.print(g_qcache.cache[244], HEX); Serial.print(g_qcache.cache[245], HEX);
-        Serial.println();
-      }
-    }
   }
 
   static uint32_t last = 0;
