@@ -123,6 +123,15 @@ static void consumePdmWindow() {
   }
 }
 
+// Most recent mic peak incl. the in-progress 100ms window. The completed-
+// window value alone races with candidate timing (tap lands after the
+// candidate check but before the window closes) and misses real hits.
+static inline uint16_t micPeakRecent() {
+  uint16_t a = g_micWindowPeak;
+  uint16_t b = g_micLastPeak;
+  return a > b ? a : b;
+}
+
 static inline uint8_t micRmsU8() {
   // Scale 0..4096 RMS to 0..255 (DRAFT)
   uint32_t v = g_micLastRms;
@@ -646,7 +655,7 @@ void loop() {
       /* Real derived mic impact features (no raw audio) snapshot for recorder. */
       paddle_recorder_mic_features_t mic = {};
       mic.valid = g_pdmOk;
-      mic.envelope_peak_raw = g_micLastPeak;
+      mic.envelope_peak_raw = micPeakRecent();
       mic.transient_energy_raw = g_micLastRms; /* RMS proxy as transient energy feature (DRAFT/TBD scale) */
       mic.imu_offset_ms = 0; /* TBD: requires synchronized IMU+mic transient timing */
       mic.post_transient_ringdown_raw = 0; /* TBD */
@@ -692,7 +701,7 @@ void loop() {
         const paddle_candidate_event_v0_t *ev = (rec && rec->has_last_event) ? &rec->last_event : NULL;
         const paddle_candidate_features_t *feat = (rec && rec->has_last_event) ? &rec->last_features : NULL;
 
-        const uint16_t micPeak = g_micLastPeak;
+        const uint16_t micPeak = micPeakRecent();
         const uint8_t micRms = micRmsU8();
         // DRAFT contact confirmation: IMU candidate + mic transient above threshold.
         const bool micConfirmed = (micPeak >= 2500); // DRAFT/TBD: sharp peak only; air-swing whoosh peaks observed <~1900, taps >2000
@@ -717,7 +726,9 @@ void loop() {
         // Setting: IMU impact + sound required by default.
         if (g_requireImuAndSound && !micConfirmed) {
           Serial.print("EVENT_SUPPRESSED_NO_SOUND count=");
-          Serial.println(info.event_count);
+          Serial.print(info.event_count);
+          Serial.print(" micPeakRecent=");
+          Serial.println(micPeak);
           } else {
         uint8_t e[20] = {0};
         e[0] = 2;
