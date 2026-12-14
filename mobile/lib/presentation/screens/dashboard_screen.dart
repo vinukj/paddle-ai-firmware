@@ -72,9 +72,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   DateTime? _lastPacketAt;
 
 
-  int _firmwareEventCount = 0;
+  int _confirmedHits = 0; // type-2 packets (device IMU+sound confirmed)
 
-  int _phoneHitCandidates = 0;
   int _aboveCount = 0;
   int _cooldown = 0;
   static const int _accelThresholdMg = 2500; // DRAFT/TBD
@@ -255,7 +254,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               'peak_jerk_proxy': e.peakJerkProxyRaw,
               'mic_peak': e.audioEnvelopePeakRaw,
               'mic_rms_proxy': e.audioTransientBandEnergyRaw,
-              'mic_confirmed': (e.audioEnvelopePeakRaw >= 1200 || e.audioTransientBandEnergyRaw >= 25),
+              'mic_confirmed': (e.audioEnvelopePeakRaw >= 2500),
               'peak_accel_mag_mg': peakAccel,
               'peak_gyro_mag_mdps': peakGyro,
               'intensity_proxy': DeterministicMetrics.intensityProxyFor(
@@ -290,11 +289,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
             'crcPlaceholderChecked': 'no',
           },
         );
+        // Honest hit count: only IMU+sound confirmed events (when the
+        // setting is on). Raw session bytes remain in the saved artifact.
+        final hitEvents = _requireImuAndSound
+            ? events.where((e) => e.decodedFeatures['mic_confirmed'] == true).toList()
+            : events;
         await _sessionRepository.saveCommittedSession(session);
-        await _sessionRepository.saveCandidateEvents(events);
+        await _sessionRepository.saveCandidateEvents(hitEvents);
         syncedSessions++;
-        syncedEvents += events.length;
-        _setPhase('Saved session $shortId (${events.length} hits).');
+        syncedEvents += hitEvents.length;
+        _setPhase('Saved session $shortId (${hitEvents.length} hits).');
       } catch (e) {
         _setPhase('Downloaded $shortId but could not read session file: $e');
         return _SyncOutcome(ok: false, message: 'Downloaded data but decode failed: $e', syncedSessions: syncedSessions, syncedEvents: syncedEvents);
@@ -411,8 +415,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         return;
       }
       _deviceSessionStartedAt = DateTime.now();
-      _firmwareEventCount = 0;
-      _phoneHitCandidates = 0;
+      _confirmedHits = 0;
       _liveEvents.clear();
       _recordedEvents.clear();
       _recentEventMs.clear();
@@ -671,7 +674,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _ingestSample(ms: ms, ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz, seq: _u16le(value, 17), micRms: micRms);
     } else if (type == 2 && value.length >= 19) {
       setState(() {
-        _firmwareEventCount = _u16le(value, 1);
+        _confirmedHits++; // one per device-confirmed (IMU+sound) event packet
         _lastPacketAt = DateTime.now();
       });
     } else if (value.length >= 18) {
@@ -711,7 +714,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _aboveCount = 0;
           _cooldown = _cooldownSamples;
         } else {
-          _phoneHitCandidates++;
           _cooldown = _cooldownSamples;
           _aboveCount = 0;
           _recentEventMs.add(ms);
@@ -816,7 +818,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final elapsedSec = (!connected || liveWindowStartedAt == null)
         ? 0
         : DateTime.now().difference(liveWindowStartedAt).inSeconds;
-    final liveHits = math.max(_firmwareEventCount, _phoneHitCandidates);
+    final liveHits = _confirmedHits;
     final liveEventsPerMin = elapsedSec > 0 ? (liveHits / (elapsedSec / 60.0)) : 0.0;
     final liveIntensity = DeterministicMetrics.intensityProxyFor(
       peakAccelMg: _rollingPeakAccel,
@@ -828,7 +830,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final hasUnsyncedLive = !hasLiveData && (_recordedEvents.isNotEmpty || _liveEvents.isNotEmpty);
     final fallbackMetrics = hasUnsyncedLive ? liveMetrics : _lastMetrics;
     final displayIsLive = hasLiveData;
-    final displayHits = hasLiveData ? liveHits : (hasUnsyncedLive ? math.max(_firmwareEventCount, _phoneHitCandidates) : _lastMetrics.candidateCount);
+    final displayHits = hasLiveData ? liveHits : (hasUnsyncedLive ? _confirmedHits : _lastMetrics.candidateCount);
     final displayRate = hasLiveData ? liveEventsPerMin : fallbackMetrics.eventsPerMinute;
     final displayIntensity = hasLiveData
         ? (liveMetrics.avgIntensityProxy > 0 ? liveMetrics.avgIntensityProxy : liveIntensity)
@@ -1003,7 +1005,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Session active on paddle • $time • ${math.max(_firmwareEventCount, _phoneHitCandidates)} hits detected',
+              'Session active on paddle • $time • $_confirmedHits hits detected',
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),

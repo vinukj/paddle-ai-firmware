@@ -286,7 +286,7 @@ static void doStartSession() {
   det.accel_threshold_mg = 2500;
   det.gyro_threshold_mdps = 250000;
   det.min_samples_above = 2;
-  det.cooldown_samples = 50;
+  det.cooldown_samples = 150;
   det.pre_trigger_samples = 40;
   det.post_trigger_samples = 80;
   paddle_session_recorder_manager_configure_detector(&g_mgr, &det);
@@ -410,7 +410,7 @@ void setup() {
     det.accel_threshold_mg = 2500;
     det.gyro_threshold_mdps = 250000;
     det.min_samples_above = 2;
-    det.cooldown_samples = 50;
+    det.cooldown_samples = 150;
     det.pre_trigger_samples = 40;
     det.post_trigger_samples = 80;
     paddle_session_recorder_manager_configure_detector(&g_mgr, &det);
@@ -616,7 +616,7 @@ void loop() {
       static uint16_t peakAccel = 0;
       static uint32_t peakGyro = 0;
       static uint32_t lastDiagMs = 0;
-      auto amax = [](int16_t v) -> uint32_t { return v < 0 ? (uint32_t)(-(int32_t)v) : (uint32_t)v; };
+      auto amax = [](int32_t v) -> uint32_t { return v < 0 ? (uint32_t)(-(int32_t)v) : (uint32_t)v; };
       uint32_t a1 = amax(ax), a2 = amax(ay), a3 = amax(az);
       uint32_t am = a1 > a2 ? (a1 > a3 ? a1 : a3) : (a2 > a3 ? a2 : a3);
       uint32_t g1 = amax(gx), g2 = amax(gy), g3 = amax(gz);
@@ -689,7 +689,7 @@ void loop() {
         const uint16_t micPeak = g_micLastPeak;
         const uint8_t micRms = micRmsU8();
         // DRAFT contact confirmation: IMU candidate + mic transient above threshold.
-        const bool micConfirmed = (micPeak >= 1200 || micRms >= 25); // DRAFT/TBD
+        const bool micConfirmed = (micPeak >= 2500); // DRAFT/TBD: sharp peak only; air-swing whoosh peaks observed <~1900, taps >2000
 
         auto mag3_u16 = [](uint16_t a, uint16_t b, uint16_t c) -> uint16_t {
           return (uint16_t)min(65535.0, sqrt((double)a * a + (double)b * b + (double)c * c));
