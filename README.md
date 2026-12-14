@@ -17,7 +17,8 @@ The system is designed around **offline-first store-and-forward**:
   - **IMU + Sound gating** (default ON): event is counted only when IMU impact and mic transient are both present.
   - BLE GATT demo service (Bluefruit) with live stream + transfer/control chars.
   - Store-and-forward session commands over BLE: `START_SESSION (0x10)` / `STOP_SESSION (0x11)`.
-  - Session bytes exposed for BLE sync (RAM-backed session file in demo); commit ACK + delete-after-sync supported.
+  - Session bytes exposed for BLE sync; commit ACK + delete-after-sync supported.
+  - **Persistent on-device storage**: session image mirrored to onboard QSPI flash (P25Q16H, raw `nrfx_qspi`, 512 KB region) as frames append; recovered on boot after reset/power loss; erased only after phone commit+delete. See *Storage capacity* below.
 - **Mobile app (Flutter, `mobile/`)**
   - One-button session flow: **Connect & Start Session** → play (can disconnect) → **End Session & Sync** / **Connect & Sync**.
   - Syncs pending session bytes from device, decodes session file v0, saves session/events locally, computes deterministic analytics on-phone, shows report.
@@ -38,7 +39,7 @@ The system is designed around **offline-first store-and-forward**:
 2. Phone taps **Connect & Start Session**.
    - App syncs any pending on-device session first (if present).
    - App sends `START_SESSION` to NRF.
-3. **NRF records locally** (IMU+mic features + candidate events into RAM session file in demo).
+3. **NRF records locally** (IMU+mic features + candidate events into the session file, mirrored to QSPI flash as frames append — survives reset/power loss until synced+deleted).
 4. Phone may disconnect / BLE can be off (out of range). NRF keeps running the session.
 5. User returns and taps **Connect & Sync** / **End Session & Sync**.
    - App reconnects, sends `STOP_SESSION` (best effort), pulls session bytes via BLE transfer chars, commits locally.
@@ -205,9 +206,9 @@ python -m unittest discover -s backend/tests -v
 ## Limitations / Known Gaps
 
 - **Physical validation still required** (real device + phone BLE range/power-cycle behavior).
-- Demo session storage is **RAM-backed**, not QSPI-persistent yet (power loss/reset can lose unsynced session).
+- **Storage capacity (current demo)**: RAM session image is 128 KB (binding limit today) → roughly **1,400 candidate events** (76 B/event frame + gated checkpoints). At continuous candidate pace (~1 per 3 s incl. air swings) that is about **1 hour**; the QSPI mirror region is 512 KB (~5,600 events) and is not yet the binding limit because frames are built in the RAM image first. Streaming frames directly to a QSPI journal (RAM ring only) is the next step for multi-hour sessions.
+- **When storage fills**: recording stops advancing (`overflowed`); everything up to the last checkpoint/trailer is preserved and still syncs. It is **not FIFO** — unsynced data is never overwritten. Space frees only after phone sync + delete-after-commit (or an explicit new START, which discards the previous unsynced session).
 - BLE transfer/sync is **draft/minimal** (simple command/chunk format). May need hardware-specific tuning.
-- Delete-after-sync currently clears demo index/source; persistent flash journaling/GC is a next step.
 - Auto background sync on reconnect is not fully implemented (current flow is one-tap reconnect/sync).
 - No on-device LLM is required for metrics correctness. A small on-device LLM (e.g. Cactus) may be used later only for coaching text summaries from computed metrics (must not invent data).
 

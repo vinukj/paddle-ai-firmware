@@ -483,6 +483,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
       setState(() {
         _deviceSessionActive = false;
         _deviceSessionStartedAt = null;
+        // Session is committed on the phone now: drop phone-side live
+        // buffers so the cards show the synced session, not stale live data.
+        _liveEvents.clear();
+        _recordedEvents.clear();
+        _confirmedHits = 0;
         _phase = sync.syncedSessions > 0
             ? 'Synced ${sync.syncedSessions} session(s). Ready.'
             : 'No saved session found on device. Ready.';
