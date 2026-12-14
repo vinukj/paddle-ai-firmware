@@ -934,11 +934,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
         color: connected ? const Color(0xFFFF7A45) : ApexTheme.accentPrimary,
       );
     }
+    // Generic labels: the tap syncs any pending device session first,
+    // then starts a new one. "Connect & Start" was misleading after
+    // relaunch when the pending sync is the point of the tap.
     return _PrimaryAction(
-      label: 'Connect & Start Session',
-      icon: Icons.play_circle_fill,
+      label: connected ? 'Start Session' : 'Connect & Sync',
+      icon: connected ? Icons.play_circle_fill : Icons.sync,
       onPressed: _oneTapConnectSyncStart,
-      color: ApexTheme.accentSecondary,
+      color: connected ? ApexTheme.accentSecondary : ApexTheme.accentPrimary,
     );
   }
 

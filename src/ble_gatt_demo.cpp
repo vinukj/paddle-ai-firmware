@@ -11,7 +11,10 @@
 #include <Arduino.h>
 #include <Adafruit_TinyUSB.h>
 #include <bluefruit.h>
-#include <InternalFileSystem.h>
+extern "C" {
+#include <nrfx_qspi.h>
+#include <hal/nrf_qspi.h>
+}
 #include <LSM6DS3.h>
 #include <Wire.h>
 #include <string.h>
@@ -38,7 +41,7 @@ LSM6DS3 imu(I2C_MODE, 0x6A);
 volatile bool g_connected = false;
 uint16_t g_seq = 0;
 
-static uint8_t g_session_buf[16 * 1024];
+static uint8_t g_session_buf[128 * 1024] __attribute__((aligned(4)));
 static paddle_session_file_t g_sf;
 static paddle_session_recorder_manager_t g_mgr;
 static bool g_recorder_ok = false;
@@ -49,13 +52,17 @@ static volatile uint64_t g_pendingStartUnixMs = 0; // phone wall-clock at START
 static volatile bool g_cmdStopRequested = false;
 static volatile bool g_sessionActive = false;
 
-// --- Persistent session mirror (InternalFS/LittleFS on internal flash).
-// The framed session image in g_session_buf is appended to this file as it
-// grows, so an unsynced session survives reset/power loss. The file is
-// removed ONLY after the phone commits + requests delete (BLE op 6).
-static const char kSessionPath[] = "/session.bin";
+// --- Persistent session mirror on onboard QSPI flash (P25Q16H, 2MB).
+// The framed session image in g_session_buf is appended to a 512KB region
+// as it grows (sector-erase on demand), so an unsynced session survives
+// reset/power loss. Region is invalidated ONLY after phone commit+delete.
+static const uint32_t kQspiRegionAddr = 0x000000u;
+static const uint32_t kQspiRegionSize = 512u * 1024u;
+static const uint32_t kQspiSectorSize = 4096u;
 static bool g_persistOk = false;
-static uint32_t g_persistedPos = 0; // bytes of g_sf image already in file
+static uint32_t g_persistedPos = 0; // bytes of g_sf image already in flash
+static uint32_t g_qspiErasedUpTo = 0; // flash bytes erased this session
+static uint8_t g_qspiBounce[256] __attribute__((aligned(4)));
 
 // --- PDM mic (impact confirmation). No raw audio stored/streamed. ---
 static constexpr int kPdmChannels = 1;
@@ -183,44 +190,102 @@ void read_session_index(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt
   }
 }
 
-// Append any new session-image bytes [g_persistedPos, sf.write_pos) to the
-// persistent file. No-op when persistence unavailable or nothing new.
+static bool qspiInit() {
+  nrfx_qspi_config_t config;
+  memset(&config, 0, sizeof(config));
+  config.xip_offset = 0;
+  config.pins.sck_pin = g_ADigitalPinMap[PIN_QSPI_SCK];
+  config.pins.csn_pin = g_ADigitalPinMap[PIN_QSPI_CS];
+  config.pins.io0_pin = g_ADigitalPinMap[PIN_QSPI_IO0];
+  config.pins.io1_pin = g_ADigitalPinMap[PIN_QSPI_IO1];
+  config.pins.io2_pin = g_ADigitalPinMap[PIN_QSPI_IO2];
+  config.pins.io3_pin = g_ADigitalPinMap[PIN_QSPI_IO3];
+  config.prot_if.readoc = NRF_QSPI_READOC_FASTREAD;
+  config.prot_if.writeoc = NRF_QSPI_WRITEOC_PP;
+  config.prot_if.addrmode = NRF_QSPI_ADDRMODE_24BIT;
+  config.prot_if.dpmconfig = false;
+  config.phy_if.sck_delay = 5;
+  config.phy_if.dpmen = false;
+  config.phy_if.spi_mode = NRF_QSPI_MODE_0;
+  config.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV16; // 2MHz, proven by spike
+  config.irq_priority = 6;
+  return nrfx_qspi_init(&config, NULL, NULL) == NRFX_SUCCESS;
+}
+
+static bool qspiEraseSector(uint32_t addr) {
+  return nrfx_qspi_erase(NRF_QSPI_ERASE_LEN_4KB, addr) == NRFX_SUCCESS;
+}
+
+static bool qspiEnsureErased(uint32_t endPos) {
+  while (g_qspiErasedUpTo < endPos) {
+    if (g_qspiErasedUpTo >= kQspiRegionSize) return false;
+    if (!qspiEraseSector(kQspiRegionAddr + g_qspiErasedUpTo)) return false;
+    g_qspiErasedUpTo += kQspiSectorSize;
+  }
+  return true;
+}
+
+static bool qspiWriteAt(uint32_t pos, const uint8_t *data, uint32_t len) {
+  while (len > 0) {
+    uint32_t pageOff = (kQspiRegionAddr + pos) % 256u;
+    uint32_t chunk = 256u - pageOff;
+    if (chunk > len) chunk = len;
+    memcpy(g_qspiBounce, data, chunk);
+    if (nrfx_qspi_write(g_qspiBounce, chunk, kQspiRegionAddr + pos) != NRFX_SUCCESS) return false;
+    pos += chunk; data += chunk; len -= chunk;
+  }
+  return true;
+}
+
+static bool qspiReadAt(uint32_t pos, uint8_t *out, uint32_t len) {
+  while (len > 0) {
+    uint32_t chunk = len > 256u ? 256u : len;
+    if (nrfx_qspi_read(g_qspiBounce, chunk, kQspiRegionAddr + pos) != NRFX_SUCCESS) return false;
+    memcpy(out, g_qspiBounce, chunk);
+    pos += chunk; out += chunk; len -= chunk;
+  }
+  return true;
+}
+
+// Prepare flash for a fresh session image: first sector erased now, the
+// rest erased lazily as appends cross sector boundaries.
+static void qspiWipeForNewSession() {
+  g_qspiErasedUpTo = 0;
+  g_persistedPos = 0;
+  if (g_persistOk) (void)qspiEnsureErased(kQspiSectorSize);
+}
+
+// Invalidate the persisted image (only after phone commit+delete).
+static void qspiInvalidate() {
+  g_qspiErasedUpTo = 0;
+  g_persistedPos = 0;
+  if (g_persistOk) (void)qspiEraseSector(kQspiRegionAddr);
+}
+
+// Append any new session-image bytes [g_persistedPos, sf.write_pos) to flash.
 static void persistSessionBytes() {
   if (!g_persistOk || !g_recorder_ok) return;
   const uint32_t wp = g_sf.write_pos;
-  if (wp <= g_persistedPos) return;
-  auto f = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
-  if (!f) return; // RDWR|CREAT, positioned at end
-  if (f.size() != g_persistedPos) f.seek(g_persistedPos);
-  f.write(&g_session_buf[g_persistedPos], (uint16_t)(wp - g_persistedPos));
-  f.flush();
-  f.close();
-  g_persistedPos = wp;
+  if (wp <= g_persistedPos || wp > kQspiRegionSize) return;
+  if (!qspiEnsureErased(wp)) return;
+  if (qspiWriteAt(g_persistedPos, &g_session_buf[g_persistedPos], wp - g_persistedPos)) {
+    g_persistedPos = wp;
+  }
 }
 
-// Load persisted session image (if any) into g_session_buf and recover
-// frame/checkpoint state. Returns true if a non-empty image was recovered.
+// Load persisted session image (if any) from flash and recover frame state.
+// Rewrites the valid prefix into freshly erased sectors to normalize any
+// torn tail from power loss. Returns true if a non-empty image recovered.
 static bool loadPersistedSession() {
-  if (!g_persistOk || !InternalFS.exists(kSessionPath)) return false;
-  auto f = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_READ);
-  if (!f) return false;
-  uint32_t fsize = f.size();
-  uint32_t want = fsize < sizeof(g_session_buf) ? fsize : (uint32_t)sizeof(g_session_buf);
-  uint32_t got = 0;
-  while (got < want) {
-    int n = f.read(&g_session_buf[got], (uint16_t)4096);
-    if (n <= 0) break;
-    got += (uint32_t)n;
-  }
-  f.close();
-  if (got == 0) return false;
+  if (!g_persistOk) return false;
+  uint32_t want = sizeof(g_session_buf) < kQspiRegionSize ? (uint32_t)sizeof(g_session_buf) : kQspiRegionSize;
+  if (!qspiReadAt(0, g_session_buf, want)) return false;
   if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) != PADDLE_JOURNAL_OK) return false;
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
   if (g_sf.write_pos == 0) return false;
-  if (fsize != g_sf.write_pos) {
-    auto w = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
-    if (w) { w.truncate(g_sf.write_pos); w.flush(); w.close(); }
-  }
+  g_qspiErasedUpTo = 0;
+  if (!qspiEnsureErased(g_sf.write_pos)) return false;
+  if (!qspiWriteAt(0, g_session_buf, g_sf.write_pos)) return false;
   g_persistedPos = g_sf.write_pos;
   return true;
 }
@@ -285,8 +350,7 @@ static void refresh_ble_session_source() {
 static void doStartSession() {
   // New session supersedes any previous persisted image (the app syncs and
   // deletes pending data before starting; see deleted-edge handling in loop).
-  if (g_persistOk) { InternalFS.remove(kSessionPath); }
-  g_persistedPos = 0;
+  qspiWipeForNewSession();
   (void)paddle_session_recorder_manager_stop(&g_mgr);
   (void)paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf));
   (void)paddle_session_recorder_manager_init(&g_mgr);
@@ -417,7 +481,7 @@ void setup() {
 
   // Persistent session storage (internal flash LittleFS). Session survives
   // reset/power loss until phone syncs it and requests delete (BLE op 6).
-  g_persistOk = InternalFS.begin();
+  g_persistOk = qspiInit();
   Serial.println(g_persistOk ? "PERSIST_OK" : "PERSIST_FAILED_RAM_ONLY");
 
   auto configureDetector = []() {
@@ -485,8 +549,7 @@ void setup() {
     if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) == PADDLE_JOURNAL_OK &&
         paddle_session_recorder_manager_init(&g_mgr) &&
         paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf) == PADDLE_SESSION_RECORDER_OK) {
-      if (g_persistOk) { InternalFS.remove(kSessionPath); }
-      g_persistedPos = 0;
+      qspiWipeForNewSession();
       configureDetector();
       uint8_t uuid[16];
       for (int i = 0; i < 16; ++i) uuid[i] = (uint8_t)(0xA0 + i);
@@ -600,8 +663,7 @@ void loop() {
       const bool sameSession =
           memcmp(ts.selected_session_id, g_mgr.config.header.device_session_uuid, 16) == 0;
       if (sameSession) {
-        if (g_persistOk) InternalFS.remove(kSessionPath);
-        g_persistedPos = 0;
+        qspiInvalidate();
         g_recorder_ok = false;
         g_sessionActive = false;
         Serial.println("PERSIST_DELETED_AFTER_SYNC");
