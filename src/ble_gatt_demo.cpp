@@ -357,6 +357,14 @@ static bool qspiCacheFlushPublic() {
 // Recover persisted session (if any) from flash via streaming reads.
 static bool loadPersistedSession() {
   if (!g_persistOk) return false;
+  { // DEBUG dump first 256B of flash image
+    static uint8_t dumpbuf[256] __attribute__((aligned(4)));
+    if (qspiReadAt(0, dumpbuf, 256)) {
+      Serial.print("FLASHDUMP=");
+      for (int i = 0; i < 256; ++i) { if (dumpbuf[i] < 16) Serial.print('0'); Serial.print(dumpbuf[i], HEX); }
+      Serial.println();
+    }
+  }
   g_qcache.loaded = false;
   g_qcache.dirty = false;
   g_qcache.fresh = false;
