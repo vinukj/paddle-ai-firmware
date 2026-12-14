@@ -266,6 +266,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ));
         }
         final header = decoded.header;
+        // Honest hit count: only IMU+sound confirmed events (when the
+        // setting is on). Raw session bytes remain in the saved artifact.
+        final hitEvents = _requireImuAndSound
+            ? events.where((e) => e.decodedFeatures['mic_confirmed'] == true).toList()
+            : events;
+        final durEvents = hitEvents.isNotEmpty ? hitEvents : events;
+        final durationMs = durEvents.isEmpty ? 0 : (durEvents.last.startMs + durEvents.last.durationMs - durEvents.first.startMs);
         final session = Session(
           sessionUuid: sid,
           deviceId: deviceId,
@@ -274,8 +281,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           sport: 'paddle',
           startMonoMs: header?.sessionStartUnixMs ?? 0,
           endMonoMs: ((header?.sessionStartUnixMs ?? 0) > 0)
-              ? (header!.sessionStartUnixMs +
-                  (events.isNotEmpty ? events.last.startMs + events.last.durationMs - events.first.startMs : 0))
+              ? (header!.sessionStartUnixMs + durationMs)
               : null,
           firmwareVersion: header?.firmwareVersion ?? 'unknown',
           protocolVersion: 'v0-draft',
@@ -288,17 +294,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           qualitySummary: {
             'source': 'ble_sync',
             'startedUnixMs': header?.sessionStartUnixMs ?? 0,
-            'durationMs': events.isEmpty ? 0 : (events.last.startMs + events.last.durationMs - events.first.startMs),
+            'durationMs': durationMs,
             'eventCount': events.length,
             'frames': decoded.frames.length,
             'crcPlaceholderChecked': 'no',
           },
         );
-        // Honest hit count: only IMU+sound confirmed events (when the
-        // setting is on). Raw session bytes remain in the saved artifact.
-        final hitEvents = _requireImuAndSound
-            ? events.where((e) => e.decodedFeatures['mic_confirmed'] == true).toList()
-            : events;
         await _sessionRepository.saveCommittedSession(session);
         await _sessionRepository.saveCandidateEvents(hitEvents);
         syncedSessions++;
