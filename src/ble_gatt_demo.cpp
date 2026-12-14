@@ -212,8 +212,20 @@ static bool qspiInit() {
   return nrfx_qspi_init(&config, NULL, NULL) == NRFX_SUCCESS;
 }
 
+// In blocking mode the driver returns once data is SENT; the flash may
+// still be programming/erasing internally and silently ignores the next
+// command. Poll WIP after every write/erase.
+static void qspiWaitIdle() {
+  const uint32_t start = millis();
+  while (nrfx_qspi_mem_busy_check() == NRFX_ERROR_BUSY) {
+    if (millis() - start > 500) break;
+  }
+}
+
 static bool qspiEraseSector(uint32_t addr) {
-  return nrfx_qspi_erase(NRF_QSPI_ERASE_LEN_4KB, addr) == NRFX_SUCCESS;
+  bool ok = nrfx_qspi_erase(NRF_QSPI_ERASE_LEN_4KB, addr) == NRFX_SUCCESS;
+  qspiWaitIdle();
+  return ok;
 }
 
 static bool qspiEnsureErased(uint32_t endPos) {
@@ -232,6 +244,7 @@ static bool qspiWriteAt(uint32_t pos, const uint8_t *data, uint32_t len) {
     if (chunk > len) chunk = len;
     memcpy(g_qspiBounce, data, chunk);
     if (nrfx_qspi_write(g_qspiBounce, chunk, kQspiRegionAddr + pos) != NRFX_SUCCESS) return false;
+    qspiWaitIdle();
     pos += chunk; data += chunk; len -= chunk;
   }
   return true;
