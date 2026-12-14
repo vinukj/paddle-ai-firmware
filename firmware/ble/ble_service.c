@@ -1106,8 +1106,9 @@ int paddle_ble_data_chunk_validate(const paddle_ble_data_chunk_t *chunk) {
 static paddle_ble_gatt_status_t attach_source_internal(paddle_ble_transfer_source_kind_t kind,
                                                        const uint8_t *session_id,
                                                        const uint8_t *data,
-                                                       size_t len) {
-    if (!session_id || (!data && len > 0)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+                                                       size_t len,
+                                                       bool has_io_source) {
+    if (!session_id || (!data && len > 0 && !has_io_source)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     if (session_id_is_zero(session_id)) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     if (len > (size_t)UINT32_MAX) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
 
@@ -1128,7 +1129,7 @@ paddle_ble_gatt_status_t paddle_ble_transfer_attach_ram_source(
     const uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN],
     const uint8_t *source,
     size_t source_len) {
-    return attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_RAM, session_id, source, source_len);
+    return attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_RAM, session_id, source, source_len, false);
 }
 
 paddle_ble_gatt_status_t paddle_ble_transfer_attach_session_file_source(
@@ -1142,7 +1143,8 @@ paddle_ble_gatt_status_t paddle_ble_transfer_attach_session_file_source(
     if (sf->committed_pos > sf->cap) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     {
         paddle_ble_gatt_status_t st = attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_SESSION_FILE,
-                                                             session_id, sf->buf, (size_t)sf->committed_pos);
+                                                             session_id, sf->buf, (size_t)sf->committed_pos,
+                                                             sf->io != NULL);
         if (st == PADDLE_BLE_GATT_STATUS_OK && sf->io != NULL) {
             g_transfer_source.sf = sf;
         }

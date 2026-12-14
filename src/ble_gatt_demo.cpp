@@ -49,6 +49,7 @@ static uint32_t g_lastEventCount = 0;
 static volatile bool g_cmdStartRequested = false;
 static volatile uint64_t g_pendingStartUnixMs = 0; // phone wall-clock at START
 static volatile bool g_cmdStopRequested = false;
+static volatile bool g_publishRequested = false; // chunk/status prepare deferred to loop
 static volatile bool g_sessionActive = false;
 
 // --- Persistent session mirror on onboard QSPI flash (P25Q16H, 2MB).
@@ -500,9 +501,9 @@ void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *dat
     }
   }
   paddle_ble_gatt_handle_write(PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, data, len);
-  // Prepare fresh chunk/status values for the phone's following reads.
-  publishChunkValue();
-  publishStatusValue();
+  // Prepare fresh chunk/status values in loop (not callback): publish reads
+  // the QSPI sector cache, which the loop task also mutates.
+  g_publishRequested = true;
 }
 
 void startAdv() {
@@ -710,6 +711,11 @@ void loop() {
   paddle_ble_gatt_poll();
   if (g_pdmOk) consumePdmWindow();
 
+  if (g_publishRequested) {
+    g_publishRequested = false;
+    publishChunkValue();
+    publishStatusValue();
+  }
   if (g_cmdStopRequested) {
     g_cmdStopRequested = false;
     doStopSession();
