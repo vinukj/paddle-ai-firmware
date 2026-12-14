@@ -205,7 +205,7 @@ static bool qspiInit() {
   config.phy_if.sck_delay = 5;
   config.phy_if.dpmen = false;
   config.phy_if.spi_mode = NRF_QSPI_MODE_0;
-  config.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV16; // 2MHz, proven by spike
+  config.phy_if.sck_freq = NRF_QSPI_FREQ_32MDIV32; // 1MHz (marginal reads at 2MHz observed)
   config.irq_priority = 6;
   return nrfx_qspi_init(&config, NULL, NULL) == NRFX_SUCCESS;
 }
@@ -281,16 +281,33 @@ static QspiSectorCache g_qcache;
 
 static bool qspiCacheFlush() {
   if (!g_qcache.loaded || !g_qcache.dirty) return true;
-  if (g_qcache.sector == 0) {
-    Serial.print("FLUSH0 cache240_245=");
-    for (int i = 240; i < 246; ++i) { if (g_qcache.cache[i] < 16) Serial.print('0'); Serial.print(g_qcache.cache[i], HEX); }
-    Serial.println();
-  }
   const uint32_t base = g_qcache.sector * kQspiSectorSize;
-  if (!qspiEraseSector(kQspiRegionAddr + base)) return false;
-  if (!qspiWriteAt(base, g_qcache.cache, kQspiSectorSize)) return false;
-  g_qcache.dirty = false;
-  return true;
+  // Program + full-sector readback verify with retry: page-program
+  // completion signalling on this chip/driver proved unreliable
+  // (bytes read back erased/zero after a seemingly-good write).
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (!qspiEraseSector(kQspiRegionAddr + base)) continue;
+    if (!qspiWriteAt(base, g_qcache.cache, kQspiSectorSize)) continue;
+    bool match = true;
+    for (uint32_t off = 0; off < kQspiSectorSize && match; off += 256u) {
+      static uint8_t vbuf[256] __attribute__((aligned(4)));
+      if (nrfx_qspi_read(vbuf, 256, kQspiRegionAddr + base + off) != NRFX_SUCCESS ||
+          memcmp(vbuf, g_qcache.cache + off, 256) != 0) {
+        match = false;
+      }
+    }
+    if (match) {
+      g_qcache.dirty = false;
+      return true;
+    }
+    Serial.print("QSPI_FLUSH_RETRY sector=");
+    Serial.print(g_qcache.sector);
+    Serial.print(" attempt=");
+    Serial.println(attempt);
+  }
+  Serial.print("QSPI_FLUSH_FAIL sector=");
+  Serial.println(g_qcache.sector);
+  return false;
 }
 
 static bool qspiIoRead(void *ctx, uint32_t off, uint8_t *out, uint32_t len) {
