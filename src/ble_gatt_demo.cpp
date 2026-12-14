@@ -11,6 +11,7 @@
 #include <Arduino.h>
 #include <Adafruit_TinyUSB.h>
 #include <bluefruit.h>
+#include <InternalFileSystem.h>
 #include <LSM6DS3.h>
 #include <Wire.h>
 #include <string.h>
@@ -46,6 +47,14 @@ static uint32_t g_lastEventCount = 0;
 static volatile bool g_cmdStartRequested = false;
 static volatile bool g_cmdStopRequested = false;
 static volatile bool g_sessionActive = false;
+
+// --- Persistent session mirror (InternalFS/LittleFS on internal flash).
+// The framed session image in g_session_buf is appended to this file as it
+// grows, so an unsynced session survives reset/power loss. The file is
+// removed ONLY after the phone commits + requests delete (BLE op 6).
+static const char kSessionPath[] = "/session.bin";
+static bool g_persistOk = false;
+static uint32_t g_persistedPos = 0; // bytes of g_sf image already in file
 
 // --- PDM mic (impact confirmation). No raw audio stored/streamed. ---
 static constexpr int kPdmChannels = 1;
@@ -176,11 +185,66 @@ void read_status_error(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_
   }
 }
 
+// Append any new session-image bytes [g_persistedPos, sf.write_pos) to the
+// persistent file. No-op when persistence unavailable or nothing new.
+// Frame CRCs in the image let recovery discard a torn tail after power loss.
+static void persistSessionBytes() {
+  if (!g_persistOk || !g_recorder_ok) return;
+  const uint32_t wp = g_sf.write_pos;
+  if (wp <= g_persistedPos) return;
+  auto f = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
+  if (!f) return; // RDWR|CREAT, positioned at end
+  if (f.size() != g_persistedPos) f.seek(g_persistedPos);
+  f.write(&g_session_buf[g_persistedPos], (uint16_t)(wp - g_persistedPos));
+  f.flush();
+  f.close();
+  g_persistedPos = wp;
+}
+
+// Load persisted session image (if any) into g_session_buf and recover
+// frame/checkpoint state. Returns true if a non-empty image was recovered.
+static bool loadPersistedSession() {
+  if (!g_persistOk || !InternalFS.exists(kSessionPath)) return false;
+  auto f = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_READ);
+  if (!f) return false;
+  uint32_t fsize = f.size();
+  uint32_t want = fsize < sizeof(g_session_buf) ? fsize : (uint32_t)sizeof(g_session_buf);
+  uint32_t got = 0;
+  while (got < want) {
+    int n = f.read(&g_session_buf[got], (uint16_t)4096);
+    if (n <= 0) break;
+    got += (uint32_t)n;
+  }
+  f.close();
+  if (got == 0) return false;
+  if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) != PADDLE_JOURNAL_OK) return false;
+  if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
+  if (g_sf.write_pos == 0) return false;
+  // Truncate any torn tail beyond the last valid frame so future appends
+  // continue from a clean boundary.
+  if (fsize != g_sf.write_pos) {
+    auto w = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
+    if (w) { w.truncate(g_sf.write_pos); w.flush(); w.close(); }
+  }
+  g_persistedPos = g_sf.write_pos;
+  return true;
+}
+
 static void refresh_ble_session_source() {
   // Real store-and-forward: expose committed session bytes for BLE sync.
   if (!g_recorder_ok) return;
-  // Checkpoint so committed_pos includes latest events for sync.
-  (void)paddle_session_recorder_manager_checkpoint(&g_mgr);
+  // Checkpoint (commit boundary) only when new events arrived; an
+  // unconditional checkpoint every refresh would fill the session buffer.
+  {
+    paddle_session_file_info_t info;
+    static uint32_t lastCkptEvents = 0xFFFFFFFFu;
+    if (paddle_session_file_get_info(&g_sf, &info) == PADDLE_JOURNAL_OK &&
+        info.event_count != lastCkptEvents) {
+      if (paddle_session_recorder_manager_checkpoint(&g_mgr) == PADDLE_SESSION_RECORDER_OK) {
+        lastCkptEvents = info.event_count;
+      }
+    }
+  }
   (void)paddle_ble_session_index_upsert_from_session_file(&g_sf, false);
   (void)paddle_ble_transfer_attach_session_file_source(g_mgr.config.header.device_session_uuid, &g_sf);
 
@@ -197,6 +261,10 @@ static void refresh_ble_session_source() {
 }
 
 static void doStartSession() {
+  // New session supersedes any previous persisted image (the app syncs and
+  // deletes pending data before starting; see deleted-edge handling in loop).
+  if (g_persistOk) { InternalFS.remove(kSessionPath); }
+  g_persistedPos = 0;
   (void)paddle_session_recorder_manager_stop(&g_mgr);
   (void)paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf));
   (void)paddle_session_recorder_manager_init(&g_mgr);
@@ -231,7 +299,7 @@ static void doStartSession() {
   for (int i = 0; i < 16; ++i) cfg.header.device_session_uuid[i] = (uint8_t)(0xA0 + i);
   memcpy(&cfg.header.device_session_uuid[12], &t, sizeof(t));
   memcpy(cfg.trailer.trailer_magic, "PDST", 4);
-  cfg.checkpoint_interval_samples = 20; /* commit frequently for sync */
+  cfg.checkpoint_interval_samples = 0; /* checkpoints gated on new events (refresh) */
 
   (void)paddle_session_recorder_manager_set_config(&g_mgr, &cfg);
   auto st = paddle_session_recorder_manager_start(&g_mgr);
@@ -240,6 +308,7 @@ static void doStartSession() {
   g_lastEventCount = 0;
   g_samples = 0;
   refresh_ble_session_source();
+  persistSessionBytes();
   Serial.print("CMD_START_SESSION ok="); Serial.println(g_recorder_ok ? 1 : 0);
 }
 
@@ -248,6 +317,7 @@ static void doStopSession() {
   (void)paddle_session_recorder_manager_stop(&g_mgr);
   g_sessionActive = false;
   refresh_ble_session_source();
+  persistSessionBytes();
   Serial.println("CMD_STOP_SESSION");
 }
 
@@ -317,10 +387,12 @@ void setup() {
     Serial.println("PDM_OK");
   }
 
-  // Real on-device recorder (RAM-backed). DRAFT/TBD thresholds.
-  if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) == PADDLE_JOURNAL_OK &&
-      paddle_session_recorder_manager_init(&g_mgr) &&
-      paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf) == PADDLE_SESSION_RECORDER_OK) {
+  // Persistent session storage (internal flash LittleFS). Session survives
+  // reset/power loss until phone syncs it and requests delete (BLE op 6).
+  g_persistOk = InternalFS.begin();
+  Serial.println(g_persistOk ? "PERSIST_OK" : "PERSIST_FAILED_RAM_ONLY");
+
+  auto configureDetector = []() {
     paddle_candidate_detector_config_t det = {};
     det.accel_threshold_mg = 2500;
     det.gyro_threshold_mdps = 250000;
@@ -329,6 +401,8 @@ void setup() {
     det.pre_trigger_samples = 40;
     det.post_trigger_samples = 80;
     paddle_session_recorder_manager_configure_detector(&g_mgr, &det);
+  };
+  auto baseConfig = [](const uint8_t uuid[16]) {
     paddle_session_recorder_config_t cfg = {};
     memset(&cfg, 0, sizeof(cfg));
     memcpy(cfg.header.header_magic, "PDSH", 4);
@@ -342,20 +416,64 @@ void setup() {
     cfg.header.gyro_rms_scale_q16 = 1u << 16;
     cfg.header.jerk_scale_q16 = 1u << 16;
     cfg.header.attitude_delta_scale_q16 = 1u << 16;
-    cfg.header.feature_algo_version = 1; /* PADDLE_FEATURE_EXTRACTOR_VERSION_V1 */
-    for (int i = 0; i < 16; ++i) cfg.header.device_session_uuid[i] = (uint8_t)(0xA0 + i);
+    cfg.header.feature_algo_version = 1;
+    memcpy(cfg.header.device_session_uuid, uuid, 16);
     memcpy(cfg.trailer.trailer_magic, "PDST", 4);
-    cfg.checkpoint_interval_samples = 200;
-    cfg.session_start_mono_ms = millis(); /* real device monotonic counter */
-    if (paddle_session_recorder_manager_set_config(&g_mgr, &cfg) == PADDLE_SESSION_RECORDER_OK &&
-        paddle_session_recorder_manager_start(&g_mgr) == PADDLE_SESSION_RECORDER_OK) {
-      g_recorder_ok = true;
-      Serial.println("RECORDER_OK");
-    } else {
-      Serial.println("RECORDER_START_FAILED");
+    cfg.checkpoint_interval_samples = 0; /* gated on new events */
+    cfg.session_start_mono_ms = millis();
+    return cfg;
+  };
+
+  const bool recovered = loadPersistedSession();
+  if (recovered) {
+    // Restore unsynced session from flash: syncable immediately, and a
+    // mid-session (no-trailer) image resumes via RECOVERED state on feed.
+    uint8_t uuid[16] = {0};
+    paddle_session_header_v0_t hdr;
+    uint32_t nextOff = 0;
+    if (paddle_session_file_read_header(&g_sf, 0, &hdr, &nextOff) == PADDLE_JOURNAL_OK) {
+      memcpy(uuid, hdr.device_session_uuid, 16);
     }
-  } else {
-    Serial.println("RECORDER_INIT_FAILED");
+    if (paddle_session_recorder_manager_init(&g_mgr) &&
+        paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf) == PADDLE_SESSION_RECORDER_OK) {
+      configureDetector();
+      auto cfg = baseConfig(uuid);
+      paddle_session_recorder_manager_set_config(&g_mgr, &cfg);
+      auto rst = paddle_session_recorder_manager_recover(&g_mgr);
+      if (rst == PADDLE_SESSION_RECORDER_OK) {
+        g_recorder_ok = true;
+        g_sessionActive = (paddle_session_recorder_manager_state(&g_mgr) != PADDLE_SESSION_RECORDER_STOPPED);
+        paddle_session_file_info_t info;
+        paddle_session_file_get_info(&g_sf, &info);
+        Serial.print("PERSIST_RECOVERED events="); Serial.print(info.event_count);
+        Serial.print(" committed="); Serial.print(info.committed_pos);
+        Serial.print(" active="); Serial.println(g_sessionActive ? 1 : 0);
+      } else {
+        Serial.println("PERSIST_RECOVER_FAILED");
+      }
+    }
+  }
+  if (!g_recorder_ok) {
+    if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) == PADDLE_JOURNAL_OK &&
+        paddle_session_recorder_manager_init(&g_mgr) &&
+        paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf) == PADDLE_SESSION_RECORDER_OK) {
+      if (g_persistOk) { InternalFS.remove(kSessionPath); }
+      g_persistedPos = 0;
+      configureDetector();
+      uint8_t uuid[16];
+      for (int i = 0; i < 16; ++i) uuid[i] = (uint8_t)(0xA0 + i);
+      auto cfg = baseConfig(uuid);
+      if (paddle_session_recorder_manager_set_config(&g_mgr, &cfg) == PADDLE_SESSION_RECORDER_OK &&
+          paddle_session_recorder_manager_start(&g_mgr) == PADDLE_SESSION_RECORDER_OK) {
+        g_recorder_ok = true;
+        g_sessionActive = true;
+        Serial.println("RECORDER_OK");
+      } else {
+        Serial.println("RECORDER_START_FAILED");
+      }
+    } else {
+      Serial.println("RECORDER_INIT_FAILED");
+    }
   }
 
   paddle_ble_init();
@@ -432,9 +550,26 @@ void loop() {
     doStartSession();
   }
 
+  // Mirror new session bytes to flash as they are appended (events are
+  // sparse; this is a cheap no-op when nothing changed).
+  persistSessionBytes();
+
   static uint32_t lastRefreshMs = 0;
   if (millis() - lastRefreshMs > 2000) {
     lastRefreshMs = millis();
+    // Phone committed + requested delete (BLE op 6): only now may the
+    // persisted image go away, and stop re-serving the deleted session.
+    paddle_ble_transfer_status_t ts;
+    paddle_ble_get_transfer_status(&ts);
+    static bool prevDeleted = false;
+    if (ts.deleted && !prevDeleted) {
+      if (g_persistOk) InternalFS.remove(kSessionPath);
+      g_persistedPos = 0;
+      g_recorder_ok = false;
+      g_sessionActive = false;
+      Serial.println("PERSIST_DELETED_AFTER_SYNC");
+    }
+    prevDeleted = ts.deleted;
     refresh_ble_session_source();
   }
 
@@ -448,6 +583,32 @@ void loop() {
     int16_t gx = (int16_t)(imu.readFloatGyroX() * 1000.0f);
     int16_t gy = (int16_t)(imu.readFloatGyroY() * 1000.0f);
     int16_t gz = (int16_t)(imu.readFloatGyroZ() * 1000.0f);
+
+    // Detector diagnostics (peak-hold since last print): proves whether
+    // real swings cross thresholds, and in what units the IMU reports.
+    {
+      static uint16_t peakAccel = 0;
+      static uint32_t peakGyro = 0;
+      static uint32_t lastDiagMs = 0;
+      auto amax = [](int16_t v) -> uint32_t { return v < 0 ? (uint32_t)(-(int32_t)v) : (uint32_t)v; };
+      uint32_t a1 = amax(ax), a2 = amax(ay), a3 = amax(az);
+      uint32_t am = a1 > a2 ? (a1 > a3 ? a1 : a3) : (a2 > a3 ? a2 : a3);
+      uint32_t g1 = amax(gx), g2 = amax(gy), g3 = amax(gz);
+      uint32_t gm = g1 > g2 ? (g1 > g2 ? g1 : g3) : (g2 > g3 ? g2 : g3);
+      if (am > peakAccel) peakAccel = (uint16_t)am;
+      if (gm > peakGyro) peakGyro = gm;
+      if (g_sessionActive && (now - lastDiagMs >= 1000)) {
+        lastDiagMs = now;
+        paddle_session_file_info_t dinfo;
+        uint32_t evCount = 0;
+        if (paddle_session_file_get_info(&g_sf, &dinfo) == PADDLE_JOURNAL_OK) evCount = dinfo.event_count;
+        Serial.print("DIAG peakAccelMg="); Serial.print(peakAccel);
+        Serial.print(" peakGyroMdps="); Serial.print(peakGyro);
+        Serial.print(" fed="); Serial.print(g_samples);
+        Serial.print(" events="); Serial.println(evCount);
+        peakAccel = 0; peakGyro = 0;
+      }
+    }
 
     if (g_recorder_ok) {
       /* Real derived mic impact features (no raw audio) snapshot for recorder. */
