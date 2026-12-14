@@ -580,11 +580,17 @@ void loop() {
     paddle_ble_get_transfer_status(&ts);
     static bool prevDeleted = false;
     if (ts.deleted && !prevDeleted) {
-      if (g_persistOk) InternalFS.remove(kSessionPath);
-      g_persistedPos = 0;
-      g_recorder_ok = false;
-      g_sessionActive = false;
-      Serial.println("PERSIST_DELETED_AFTER_SYNC");
+      // Only wipe when the deleted session is the one currently held;
+      // a stale delete edge must not kill a just-started new session.
+      const bool sameSession =
+          memcmp(ts.selected_session_id, g_mgr.config.header.device_session_uuid, 16) == 0;
+      if (sameSession) {
+        if (g_persistOk) InternalFS.remove(kSessionPath);
+        g_persistedPos = 0;
+        g_recorder_ok = false;
+        g_sessionActive = false;
+        Serial.println("PERSIST_DELETED_AFTER_SYNC");
+      }
     }
     prevDeleted = ts.deleted;
     refresh_ble_session_source();
