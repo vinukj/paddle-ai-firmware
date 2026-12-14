@@ -296,10 +296,13 @@ static void qspiInvalidate() {
 static void persistSessionBytes() {
   if (!g_persistOk || !g_recorder_ok) return;
   const uint32_t wp = g_sf.write_pos;
-  if (wp <= g_persistedPos || wp > kQspiRegionSize) return;
-  if (!qspiEnsureErased(wp)) return;
-  if (qspiWriteAt(g_persistedPos, &g_session_buf[g_persistedPos], wp - g_persistedPos)) {
-    g_persistedPos = wp;
+  // QSPI page program effectively transfers whole words: only flush a
+  // 4-byte-aligned prefix; the <4B tail is written with the next append.
+  const uint32_t flushTo = wp & ~3u;
+  if (flushTo <= g_persistedPos || flushTo > kQspiRegionSize) return;
+  if (!qspiEnsureErased(flushTo)) return;
+  if (qspiWriteAt(g_persistedPos, &g_session_buf[g_persistedPos], flushTo - g_persistedPos)) {
+    g_persistedPos = flushTo;
   }
 }
 
@@ -310,16 +313,14 @@ static bool loadPersistedSession() {
   if (!g_persistOk) return false;
   uint32_t want = sizeof(g_session_buf) < kQspiRegionSize ? (uint32_t)sizeof(g_session_buf) : kQspiRegionSize;
   if (!qspiReadAt(0, g_session_buf, want)) return false;
-  Serial.print("QSPI_DUMP0=");
-  for (int i = 0; i < 32; ++i) { Serial.print(g_session_buf[i], HEX); Serial.print(' '); }
-  Serial.println();
   if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) != PADDLE_JOURNAL_OK) return false;
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
   if (g_sf.write_pos == 0) return false;
   g_qspiErasedUpTo = 0;
-  if (!qspiEnsureErased(g_sf.write_pos)) return false;
-  if (!qspiWriteAt(0, g_session_buf, g_sf.write_pos)) return false;
-  g_persistedPos = g_sf.write_pos;
+  const uint32_t aligned = g_sf.write_pos & ~3u;
+  if (!qspiEnsureErased(aligned)) return false;
+  if (!qspiWriteAt(0, g_session_buf, aligned)) return false;
+  g_persistedPos = aligned;
   return true;
 }
 
