@@ -243,8 +243,25 @@ static bool qspiWriteAt(uint32_t pos, const uint8_t *data, uint32_t len) {
     uint32_t chunk = 256u - pageOff;
     if (chunk > len) chunk = len;
     memcpy(g_qspiBounce, data, chunk);
-    if (nrfx_qspi_write(g_qspiBounce, chunk, kQspiRegionAddr + pos) != NRFX_SUCCESS) return false;
+    nrfx_err_t werr = nrfx_qspi_write(g_qspiBounce, chunk, kQspiRegionAddr + pos);
+    if (werr != NRFX_SUCCESS) {
+      Serial.print("QSPI_WRITE_FAIL pos="); Serial.print(pos);
+      Serial.print(" len="); Serial.print(chunk);
+      Serial.print(" err="); Serial.println((int)werr);
+      return false;
+    }
     qspiWaitIdle();
+    { // read-back verify (storage integrity)
+      uint8_t back[4];
+      (void)back;
+      static uint8_t vbuf[256] __attribute__((aligned(4)));
+      if (nrfx_qspi_read(vbuf, chunk, kQspiRegionAddr + pos) == NRFX_SUCCESS &&
+          memcmp(vbuf, g_qspiBounce, chunk) != 0) {
+        Serial.print("QSPI_VERIFY_FAIL pos="); Serial.print(pos);
+        Serial.print(" len="); Serial.println(chunk);
+        return false;
+      }
+    }
     pos += chunk; data += chunk; len -= chunk;
   }
   return true;
@@ -293,6 +310,9 @@ static bool loadPersistedSession() {
   if (!g_persistOk) return false;
   uint32_t want = sizeof(g_session_buf) < kQspiRegionSize ? (uint32_t)sizeof(g_session_buf) : kQspiRegionSize;
   if (!qspiReadAt(0, g_session_buf, want)) return false;
+  Serial.print("QSPI_DUMP0=");
+  for (int i = 0; i < 32; ++i) { Serial.print(g_session_buf[i], HEX); Serial.print(' '); }
+  Serial.println();
   if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) != PADDLE_JOURNAL_OK) return false;
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
   if (g_sf.write_pos == 0) return false;
