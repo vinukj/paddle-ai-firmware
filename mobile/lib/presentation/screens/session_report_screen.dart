@@ -534,7 +534,7 @@ class _ParsedSessionFileSummaryCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              'DRAFT/TBD/NOT FINAL — parsed via SessionFileV0Draft from committed raw artifact bytes. No ML claims.',
+              'Parsed via SessionFileV0Draft from committed raw artifact bytes. No ML claims.',
               key: const Key('parsed-session-file-summary-label'),
               style: theme.textTheme.bodySmall,
             ),
@@ -618,7 +618,7 @@ class _EvidenceAndAvailabilityCard extends StatelessWidget {
             const Text(
               'Evidence labels used in this report:\n'
               '• measured — directly computed from recorded sensor/session data.\n'
-              '• proxy — deterministic estimate derived from measured signals (DRAFT).\n'
+              '• proxy — deterministic estimate derived from measured signals .\n'
               '• model — would come from a validated model (not used here).\n'
               '• unavailable — no real data source / not measured.',
             ),

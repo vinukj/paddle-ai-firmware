@@ -56,8 +56,20 @@ typedef struct {
     uint32_t session_digest_partial;/* DRAFT/TBD placeholder */
 } paddle_session_checkpoint_v0_t;
 
+/* Optional streaming backend: when set, frame bytes live in external
+ * storage (e.g. QSPI flash via a sector cache) instead of a RAM buffer.
+ * Both callbacks must handle arbitrary offsets/lengths. */
+typedef bool (*paddle_session_file_io_read_fn)(void *ctx, uint32_t offset, uint8_t *out, uint32_t len);
+typedef bool (*paddle_session_file_io_write_fn)(void *ctx, uint32_t offset, const uint8_t *data, uint32_t len);
+typedef struct {
+    paddle_session_file_io_read_fn read;
+    paddle_session_file_io_write_fn write;
+    void *ctx;
+} paddle_session_file_io_t;
+
 typedef struct paddle_session_file {
-    uint8_t *buf;
+    uint8_t *buf; /* NULL when io backend is used */
+    const paddle_session_file_io_t *io;
     uint32_t cap;
     uint32_t write_pos;
     uint32_t committed_pos;
@@ -100,6 +112,12 @@ uint16_t paddle_session_file_crc16_placeholder(const uint8_t *data, size_t len);
 
 /* Initialize writer/reader state over caller-provided buffer. Does not scan. */
 paddle_journal_status_t paddle_session_file_init(paddle_session_file_t *sf, uint8_t *buf, uint32_t cap);
+
+/* Initialize over an external-storage IO backend (streaming; cap is the
+ * storage region size in bytes). Does not scan; call recover() to load. */
+paddle_journal_status_t paddle_session_file_init_flash(paddle_session_file_t *sf,
+                                                       const paddle_session_file_io_t *io,
+                                                       uint32_t cap);
 
 /*
  * Recovery scan (DRAFT/TBD): linear scan from start of buffer, validates frame

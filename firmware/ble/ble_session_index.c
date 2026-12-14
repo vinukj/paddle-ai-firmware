@@ -25,7 +25,7 @@ int paddle_ble_session_index_entry_from_session_file(paddle_ble_session_index_en
                                                      bool synced) {
     if (!out || !sf) return -1;
     // DRAFT/TBD: allow buf==NULL only when cap==0 and no bytes committed.
-    if (!sf->buf && sf->cap != 0u) return -1;
+    if (!sf->buf && !sf->io && sf->cap != 0u) return -1;
     if (sf->committed_pos > sf->cap) return -1;
     if (sf->write_pos > sf->cap) return -1;
     if (sf->committed_pos > sf->write_pos) return -1;

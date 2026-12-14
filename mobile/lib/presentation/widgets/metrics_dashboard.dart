@@ -31,10 +31,10 @@ class MetricsDashboard extends StatelessWidget {
           LayoutBuilder(builder: (context, c) {
             final w = c.maxWidth >= 320 ? (c.maxWidth - 12) / 2 : c.maxWidth;
             return Wrap(spacing: 12, runSpacing: 12, children: [
-              _ScoreCard(width: w, label: 'HITS', value: '${m.candidateCount}', hint: 'detected swings (DRAFT)', accent: ApexTheme.accentSecondary),
+              _ScoreCard(width: w, label: 'HITS', value: '${m.candidateCount}', hint: 'detected swings', accent: ApexTheme.accentSecondary),
               _ScoreCard(width: w, label: 'SWING RATE', value: m.eventsPerMinute.isFinite ? m.eventsPerMinute.toStringAsFixed(1) : '0.0', hint: 'swings/min', accent: ApexTheme.accentPrimary),
-              _ScoreCard(width: w, label: 'INTENSITY', value: m.avgIntensityProxy.toStringAsFixed(1), hint: 'effort score (DRAFT)', accent: const Color(0xFFFF7A45)),
-              _ScoreCard(width: w, label: 'PERFORMANCE', value: m.performanceScore.toStringAsFixed(0), hint: 'score 0-100 (DRAFT)', accent: const Color(0xFF7DD3FC)),
+              _ScoreCard(width: w, label: 'INTENSITY', value: m.avgIntensityProxy.toStringAsFixed(1), hint: 'effort score', accent: const Color(0xFFFF7A45)),
+              _ScoreCard(width: w, label: 'PERFORMANCE', value: m.performanceScore.toStringAsFixed(0), hint: 'score 0-100', accent: const Color(0xFF7DD3FC)),
             ]);
           }),
           const SizedBox(height: 18),
@@ -140,7 +140,7 @@ class _PhaseBars extends StatelessWidget {
         seg('FOLLOW', follow, ApexTheme.accentPrimary),
       ])),
       const SizedBox(height: 6),
-      Text('Prep ${prep.toStringAsFixed(0)} / Forward ${forward.toStringAsFixed(0)} / Follow ${follow.toStringAsFixed(0)} ms (algorithmic, DRAFT)',
+      Text('Prep ${prep.toStringAsFixed(0)} / Forward ${forward.toStringAsFixed(0)} / Follow ${follow.toStringAsFixed(0)} ms (algorithmic)',
           style: GoogleFonts.plusJakartaSans(color: ApexTheme.textBody, fontSize: 11)),
     ]);
   }

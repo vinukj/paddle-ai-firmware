@@ -48,6 +48,7 @@ typedef struct {
     paddle_ble_transfer_source_kind_t kind;
     uint8_t session_id[PADDLE_BLE_SESSION_ID_LEN];
     const uint8_t *data;
+    const paddle_session_file_t *sf; /* non-NULL for io/flash-backed sessions */
     uint32_t len;
 } paddle_ble_transfer_source_t;
 
@@ -810,7 +811,8 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
     } else if (uuid_eq(char_uuid, PADDLE_BLE_UUID_CHAR_DATA_CHUNK)) {
         // DRAFT real-data path: serve current requested session chunk bytes.
         // Format: [ver=u8][flags=u8][chunk_index=u16le][offset=u32le][payload_len=u16le][crc16=u16le][payload...]
-        if (g_transfer_source.kind == PADDLE_BLE_TRANSFER_SOURCE_NONE || g_transfer_source.data == NULL) {
+        if (g_transfer_source.kind == PADDLE_BLE_TRANSFER_SOURCE_NONE ||
+            (g_transfer_source.data == NULL && g_transfer_source.sf == NULL)) {
             return PADDLE_BLE_GATT_STATUS_BUSY;
         }
         uint32_t offset = g_ble.transfer_status.resume_cursor;
@@ -827,7 +829,14 @@ paddle_ble_gatt_status_t paddle_ble_gatt_handle_read(const char *char_uuid,
         put_u16_le(p + 8, payload_len);
         put_u16_le(p + 10, 0); // crc TBD
         if (payload_len > 0) {
-            memcpy(p + 12, g_transfer_source.data + offset, payload_len);
+            if (g_transfer_source.sf != NULL && g_transfer_source.sf->io != NULL) {
+                if (!g_transfer_source.sf->io->read(g_transfer_source.sf->io->ctx, offset,
+                                                    p + 12, payload_len)) {
+                    return PADDLE_BLE_GATT_STATUS_BUSY;
+                }
+            } else {
+                memcpy(p + 12, g_transfer_source.data + offset, payload_len);
+            }
         }
         value_len = (size_t)12 + (size_t)payload_len;
         st = PADDLE_BLE_GATT_STATUS_OK;
@@ -1129,10 +1138,16 @@ paddle_ble_gatt_status_t paddle_ble_transfer_attach_session_file_source(
     // DRAFT/TBD: serve committed bytes only. committed_pos is the safe durable boundary
     // after recovery/checkpoint; callers should checkpoint before attach if needed.
     const paddle_session_file_t *sf = (const paddle_session_file_t *)session_file;
-    if (!sf->buf && sf->committed_pos > 0) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
+    if (!sf->buf && !sf->io && sf->committed_pos > 0) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
     if (sf->committed_pos > sf->cap) return PADDLE_BLE_GATT_STATUS_INVALID_ARG;
-    return attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_SESSION_FILE,
-                                  session_id, sf->buf, (size_t)sf->committed_pos);
+    {
+        paddle_ble_gatt_status_t st = attach_source_internal(PADDLE_BLE_TRANSFER_SOURCE_SESSION_FILE,
+                                                             session_id, sf->buf, (size_t)sf->committed_pos);
+        if (st == PADDLE_BLE_GATT_STATUS_OK && sf->io != NULL) {
+            g_transfer_source.sf = sf;
+        }
+        return st;
+    }
 }
 
 void paddle_ble_transfer_detach_source(void) {

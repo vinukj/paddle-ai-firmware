@@ -41,7 +41,6 @@ LSM6DS3 imu(I2C_MODE, 0x6A);
 volatile bool g_connected = false;
 uint16_t g_seq = 0;
 
-static uint8_t g_session_buf[128 * 1024] __attribute__((aligned(4)));
 static paddle_session_file_t g_sf;
 static paddle_session_recorder_manager_t g_mgr;
 static bool g_recorder_ok = false;
@@ -53,15 +52,13 @@ static volatile bool g_cmdStopRequested = false;
 static volatile bool g_sessionActive = false;
 
 // --- Persistent session mirror on onboard QSPI flash (P25Q16H, 2MB).
-// The framed session image in g_session_buf is appended to a 512KB region
+// The framed session image streams to a 1536KB region via sector cache
 // as it grows (sector-erase on demand), so an unsynced session survives
 // reset/power loss. Region is invalidated ONLY after phone commit+delete.
 static const uint32_t kQspiRegionAddr = 0x000000u;
-static const uint32_t kQspiRegionSize = 512u * 1024u;
+static const uint32_t kQspiRegionSize = 1536u * 1024u;
 static const uint32_t kQspiSectorSize = 4096u;
 static bool g_persistOk = false;
-static uint32_t g_persistedPos = 0; // bytes of g_sf image already in flash
-static uint32_t g_qspiErasedUpTo = 0; // flash bytes erased this session
 static uint8_t g_qspiBounce[256] __attribute__((aligned(4)));
 
 // --- PDM mic (impact confirmation). No raw audio stored/streamed. ---
@@ -228,15 +225,6 @@ static bool qspiEraseSector(uint32_t addr) {
   return ok;
 }
 
-static bool qspiEnsureErased(uint32_t endPos) {
-  while (g_qspiErasedUpTo < endPos) {
-    if (g_qspiErasedUpTo >= kQspiRegionSize) return false;
-    if (!qspiEraseSector(kQspiRegionAddr + g_qspiErasedUpTo)) return false;
-    g_qspiErasedUpTo += kQspiSectorSize;
-  }
-  return true;
-}
-
 static bool qspiWriteAt(uint32_t pos, const uint8_t *data, uint32_t len) {
   while (len > 0) {
     uint32_t pageOff = (kQspiRegionAddr + pos) % 256u;
@@ -277,51 +265,104 @@ static bool qspiReadAt(uint32_t pos, uint8_t *out, uint32_t len) {
   return true;
 }
 
-// Prepare flash for a fresh session image: first sector erased now, the
-// rest erased lazily as appends cross sector boundaries.
+// --- Streaming sector cache: session frames append through io_write into
+// a 4KB sector cache; sectors flush (erase+program) when full, on stop,
+// and every 2s. Power loss loses at most the unflushed sector tail, which
+// frame CRC recovery discards; committed checkpoints in prior sectors hold.
+typedef struct {
+  bool loaded;
+  bool dirty;
+  bool fresh; // next sector load fills 0xFF (new session) instead of flash
+  uint32_t sector;
+  uint8_t cache[4096] __attribute__((aligned(4)));
+} QspiSectorCache;
+static QspiSectorCache g_qcache;
+
+static bool qspiCacheFlush() {
+  if (!g_qcache.loaded || !g_qcache.dirty) return true;
+  const uint32_t base = g_qcache.sector * kQspiSectorSize;
+  if (!qspiEraseSector(kQspiRegionAddr + base)) return false;
+  if (!qspiWriteAt(base, g_qcache.cache, kQspiSectorSize)) return false;
+  g_qcache.dirty = false;
+  return true;
+}
+
+static bool qspiIoRead(void *ctx, uint32_t off, uint8_t *out, uint32_t len) {
+  (void)ctx;
+  while (len > 0) {
+    uint32_t sec = off / kQspiSectorSize;
+    uint32_t secoff = off % kQspiSectorSize;
+    uint32_t chunk = kQspiSectorSize - secoff;
+    if (chunk > len) chunk = len;
+    if (g_qcache.loaded && g_qcache.sector == sec) {
+      memcpy(out, g_qcache.cache + secoff, chunk);
+    } else if (!qspiReadAt(sec * kQspiSectorSize + secoff, out, chunk)) {
+      return false;
+    }
+    off += chunk; out += chunk; len -= chunk;
+  }
+  return true;
+}
+
+static bool qspiIoWrite(void *ctx, uint32_t off, const uint8_t *data, uint32_t len) {
+  (void)ctx;
+  while (len > 0) {
+    uint32_t sec = off / kQspiSectorSize;
+    uint32_t secoff = off % kQspiSectorSize;
+    uint32_t chunk = kQspiSectorSize - secoff;
+    if (chunk > len) chunk = len;
+    if (!g_qcache.loaded || g_qcache.sector != sec) {
+      if (g_qcache.loaded && g_qcache.dirty && !qspiCacheFlush()) return false;
+      if (g_qcache.fresh) {
+        memset(g_qcache.cache, 0xFF, sizeof(g_qcache.cache));
+      } else if (!qspiReadAt(sec * kQspiSectorSize, g_qcache.cache, kQspiSectorSize)) {
+        return false;
+      }
+      g_qcache.loaded = true;
+      g_qcache.sector = sec;
+      g_qcache.dirty = false;
+      g_qcache.fresh = false;
+    }
+    memcpy(g_qcache.cache + secoff, data, chunk);
+    g_qcache.dirty = true;
+    off += chunk; data += chunk; len -= chunk;
+  }
+  return true;
+}
+
+static const paddle_session_file_io_t g_qspiIo = {qspiIoRead, qspiIoWrite, nullptr};
+
+// Prepare for a fresh session image (supersedes any previous one).
 static void qspiWipeForNewSession() {
-  g_qspiErasedUpTo = 0;
-  g_persistedPos = 0;
-  if (g_persistOk) (void)qspiEnsureErased(kQspiSectorSize);
+  g_qcache.loaded = false;
+  g_qcache.dirty = false;
+  g_qcache.fresh = true;
+  g_qcache.sector = 0xFFFFFFFFu;
 }
 
 // Invalidate the persisted image (only after phone commit+delete).
 static void qspiInvalidate() {
-  g_qspiErasedUpTo = 0;
-  g_persistedPos = 0;
+  g_qcache.loaded = false;
+  g_qcache.dirty = false;
+  g_qcache.fresh = false;
+  g_qcache.sector = 0xFFFFFFFFu;
   if (g_persistOk) (void)qspiEraseSector(kQspiRegionAddr);
 }
 
-// Append any new session-image bytes [g_persistedPos, sf.write_pos) to flash.
-static void persistSessionBytes() {
-  if (!g_persistOk || !g_recorder_ok) return;
-  const uint32_t wp = g_sf.write_pos;
-  // QSPI page program effectively transfers whole words: only flush a
-  // 4-byte-aligned prefix; the <4B tail is written with the next append.
-  const uint32_t flushTo = wp & ~3u;
-  if (flushTo <= g_persistedPos || flushTo > kQspiRegionSize) return;
-  if (!qspiEnsureErased(flushTo)) return;
-  if (qspiWriteAt(g_persistedPos, &g_session_buf[g_persistedPos], flushTo - g_persistedPos)) {
-    g_persistedPos = flushTo;
-  }
+static bool qspiCacheFlushPublic() {
+  return g_persistOk && qspiCacheFlush();
 }
 
-// Load persisted session image (if any) from flash and recover frame state.
-// Rewrites the valid prefix into freshly erased sectors to normalize any
-// torn tail from power loss. Returns true if a non-empty image recovered.
+// Recover persisted session (if any) from flash via streaming reads.
 static bool loadPersistedSession() {
   if (!g_persistOk) return false;
-  uint32_t want = sizeof(g_session_buf) < kQspiRegionSize ? (uint32_t)sizeof(g_session_buf) : kQspiRegionSize;
-  if (!qspiReadAt(0, g_session_buf, want)) return false;
-  if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) != PADDLE_JOURNAL_OK) return false;
+  g_qcache.loaded = false;
+  g_qcache.dirty = false;
+  g_qcache.fresh = false;
+  g_qcache.sector = 0xFFFFFFFFu;
+  if (paddle_session_file_init_flash(&g_sf, &g_qspiIo, kQspiRegionSize) != PADDLE_JOURNAL_OK) return false;
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
-  if (g_sf.write_pos == 0) return false;
-  g_qspiErasedUpTo = 0;
-  const uint32_t aligned = g_sf.write_pos & ~3u;
-  if (!qspiEnsureErased(aligned)) return false;
-  if (!qspiWriteAt(0, g_session_buf, aligned)) return false;
-  g_persistedPos = aligned;
-  return true;
+  return g_sf.write_pos > 0;
 }
 
 // Stored-value serving (read-authorize callbacks do not reply reliably on
@@ -386,7 +427,7 @@ static void doStartSession() {
   // deletes pending data before starting; see deleted-edge handling in loop).
   qspiWipeForNewSession();
   (void)paddle_session_recorder_manager_stop(&g_mgr);
-  (void)paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf));
+  (void)paddle_session_file_init_flash(&g_sf, &g_qspiIo, kQspiRegionSize);
   (void)paddle_session_recorder_manager_init(&g_mgr);
   (void)paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf);
 
@@ -428,7 +469,6 @@ static void doStartSession() {
   g_lastEventCount = 0;
   g_samples = 0;
   refresh_ble_session_source();
-  persistSessionBytes();
   Serial.print("CMD_START_SESSION ok="); Serial.println(g_recorder_ok ? 1 : 0);
 }
 
@@ -437,7 +477,7 @@ static void doStopSession() {
   (void)paddle_session_recorder_manager_stop(&g_mgr);
   g_sessionActive = false;
   refresh_ble_session_source();
-  persistSessionBytes();
+  (void)qspiCacheFlushPublic();
   Serial.println("CMD_STOP_SESSION");
 }
 
@@ -580,7 +620,7 @@ void setup() {
     }
   }
   if (!g_recorder_ok) {
-    if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) == PADDLE_JOURNAL_OK &&
+    if (paddle_session_file_init_flash(&g_sf, &g_qspiIo, kQspiRegionSize) == PADDLE_JOURNAL_OK &&
         paddle_session_recorder_manager_init(&g_mgr) &&
         paddle_session_recorder_manager_attach_session_file(&g_mgr, &g_sf) == PADDLE_SESSION_RECORDER_OK) {
       qspiWipeForNewSession();
@@ -679,9 +719,7 @@ void loop() {
     doStartSession();
   }
 
-  // Mirror new session bytes to flash as they are appended (events are
-  // sparse; this is a cheap no-op when nothing changed).
-  persistSessionBytes();
+  // Sector cache flushes on sector-full / stop / periodic timer below.
 
   static uint32_t lastRefreshMs = 0;
   if (millis() - lastRefreshMs > 2000) {
@@ -705,6 +743,7 @@ void loop() {
     }
     prevDeleted = ts.deleted;
     refresh_ble_session_source();
+    (void)qspiCacheFlushPublic();
   }
 
   static uint32_t last = 0;

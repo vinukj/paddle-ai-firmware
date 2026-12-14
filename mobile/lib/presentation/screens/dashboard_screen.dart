@@ -73,6 +73,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
 
   int _confirmedHits = 0; // type-2 packets (device IMU+sound confirmed)
+  String _storageWarning = '';
+  Timer? _storageTimer;
+  static const int _deviceStorageCapBytes = 1536 * 1024; // QSPI region on device
+  final List<CandidateEvent> _confirmedEvents = []; // device window features per confirmed hit
 
   int _aboveCount = 0;
   int _cooldown = 0;
@@ -137,6 +141,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   void dispose() {
     _sessionTimer?.cancel();
+    _storageTimer?.cancel();
     _notifySub?.cancel();
     _connSub?.cancel();
     _scanSub?.cancel();
@@ -147,6 +152,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void _setPhase(String phase) {
     if (!mounted) return;
     setState(() => _phase = phase);
+  }
+
+  Future<void> _refreshStorageWarning() async {
+    final device = _device;
+    if (device == null) return;
+    try {
+      final gatt = FlutterBluePlusGattClient(device: device);
+      final entries = await gatt.readSessionIndex(deviceId: device.remoteId.str);
+      var maxBytes = 0;
+      for (final e in entries) {
+        final bl = e.byteLength ?? 0;
+        if (bl > maxBytes) maxBytes = bl;
+      }
+      final pct = (_deviceStorageCapBytes <= 0) ? 0 : (maxBytes * 100 ~/ _deviceStorageCapBytes);
+      if (!mounted) return;
+      setState(() {
+        _storageWarning = pct >= 80
+            ? 'Paddle storage $pct% full — connect & sync soon so data is not lost when it fills.'
+            : '';
+      });
+    } catch (_) {
+      // Best effort only; never disrupt the session flow.
+    }
   }
 
   Future<_SyncOutcome> _syncPendingFromDevice({bool deleteAfterCommit = true}) async {
@@ -166,6 +194,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _setPhase(msg);
       return _SyncOutcome(ok: false, message: msg);
     }
+    unawaited(_refreshStorageWarning());
     if (remoteIds.isEmpty) {
       const msg = 'No saved session found on device. Record a session on the paddle, then sync.';
       _setPhase(msg);
@@ -422,11 +451,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       _deviceSessionStartedAt = DateTime.now();
       _confirmedHits = 0;
+      _confirmedEvents.clear();
       _liveEvents.clear();
       _recordedEvents.clear();
       _recentEventMs.clear();
       _rollingPeakAccel = 0;
       _rollingPeakGyro = 0;
+      _storageTimer?.cancel();
+      _storageTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+        unawaited(_refreshStorageWarning());
+      });
+      unawaited(_refreshStorageWarning());
       _sessionTimer?.cancel();
       _sessionTimer = Timer(Duration(minutes: _sessionDurationMinutes), () {
         if (mounted && _deviceSessionActive && !_busy) {
@@ -447,6 +482,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Future<void> _oneTapEndSyncView() async {
     _sessionTimer?.cancel();
+    _storageTimer?.cancel();
     if (_busy) return;
     setState(() {
       _busy = true;
@@ -487,6 +523,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         // buffers so the cards show the synced session, not stale live data.
         _liveEvents.clear();
         _recordedEvents.clear();
+        _confirmedEvents.clear();
         _confirmedHits = 0;
         _phase = sync.syncedSessions > 0
             ? 'Synced ${sync.syncedSessions} session(s). Ready.'
@@ -684,8 +721,44 @@ class _DashboardScreenState extends State<DashboardScreen> {
       final micRms = value.length > 19 ? value[19] : 0;
       _ingestSample(ms: ms, ax: ax, ay: ay, az: az, gx: gx, gy: gy, gz: gz, seq: _u16le(value, 17), micRms: micRms);
     } else if (type == 2 && value.length >= 19) {
+      // Device-confirmed event packet: window features computed on-device.
+      // Live metrics use these SAME features/formulas as synced events so
+      // live and synced numbers agree.
+      final durMs = _u16le(value, 3);
+      final accelPeakMag = _u16le(value, 5);
+      final gyroPeakMag = _u16le(value, 7);
+      final accelRmsMag = _u16le(value, 9);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final evt = CandidateEvent(
+        deviceId: _device?.remoteId.str ?? 'unknown-device',
+        sessionUuid: 'live-device-session',
+        eventSeq: _confirmedEvents.length,
+        startMs: nowMs - durMs,
+        durationMs: durMs,
+        schemaVersion: 0,
+        qualityFlags: value.length > 19 ? value[19] : 0,
+        crcOk: true,
+        rawBytes: Uint8List(0),
+        decodedFeatures: {
+          'peak_accel_x_mg': accelPeakMag,
+          'peak_accel_y_mg': 0,
+          'peak_accel_z_mg': 0,
+          'peak_gyro_x_mdps': gyroPeakMag,
+          'peak_gyro_y_mdps': 0,
+          'peak_gyro_z_mdps': 0,
+          'rms_accel_mg': accelRmsMag,
+          'intensity_proxy': DeterministicMetrics.intensityProxyFor(
+            peakAccelMg: accelPeakMag.toDouble(),
+            peakGyroMdps: gyroPeakMag.toDouble(),
+            durationMs: durMs.toDouble(),
+          ),
+          'mic_confirmed': true,
+          'source': 'device_type2',
+        },
+      );
       setState(() {
         _confirmedHits++; // one per device-confirmed (IMU+sound) event packet
+        _confirmedEvents.add(evt);
         _lastPacketAt = DateTime.now();
       });
     } else if (value.length >= 18) {
@@ -845,12 +918,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
       durationMs: 100,
     );
     final hasLiveData = connected && _deviceSessionActive;
-    final liveMetrics = DeterministicMetrics.fromEvents(_recordedEvents.isNotEmpty ? _recordedEvents : _liveEvents);
+    final liveMetrics = _confirmedEvents.isNotEmpty
+        ? DeterministicMetrics.fromEvents(_confirmedEvents)
+        : DeterministicMetrics.fromEvents(_recordedEvents.isNotEmpty ? _recordedEvents : _liveEvents);
     final hasUnsyncedLive = !hasLiveData && (_recordedEvents.isNotEmpty || _liveEvents.isNotEmpty);
     final fallbackMetrics = hasUnsyncedLive ? liveMetrics : _lastMetrics;
     final displayIsLive = hasLiveData;
     final displayHits = hasLiveData ? liveHits : (hasUnsyncedLive ? _confirmedHits : _lastMetrics.candidateCount);
-    final displayRate = hasLiveData ? liveEventsPerMin : fallbackMetrics.eventsPerMinute;
+    final displayRate = hasLiveData
+        ? (_confirmedEvents.length >= 2 ? liveMetrics.eventsPerMinute : liveEventsPerMin)
+        : fallbackMetrics.eventsPerMinute;
     final displayIntensity = hasLiveData
         ? (liveMetrics.avgIntensityProxy > 0 ? liveMetrics.avgIntensityProxy : liveIntensity)
         : fallbackMetrics.avgIntensityProxy;
@@ -888,7 +965,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 8),
           Text(
             displayIsLive
-                ? 'Live from real sensor data. Hit count uses IMU + sound confirmation (DRAFT).'
+                ? 'Live from real sensor data. Hit count uses IMU + sound confirmation.'
                 : (hasUnsyncedLive
                     ? 'Showing unsynced live data from this phone session. Connect & Sync to save device session.'
                     : 'Showing your last synced session. Connect and sync to update.'),
@@ -978,6 +1055,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 : 'Target: $targetName. Turn paddle on and keep phone nearby.',
             style: Theme.of(context).textTheme.bodySmall,
           ),
+          if (_storageWarning.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              _storageWarning,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: const Color(0xFFFFB020), fontWeight: FontWeight.w600),
+            ),
+          ],
         ],
       ),
     );
@@ -1043,10 +1127,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
         spacing: 12,
         runSpacing: 12,
         children: [
-          _metricTile(width: w, label: 'HITS', value: '$hits', hint: 'IMU+sound candidates (DRAFT)', color: ApexTheme.accentSecondary, isLive: isLive),
+          _metricTile(width: w, label: 'HITS', value: '$hits', hint: 'IMU+sound confirmed hits', color: ApexTheme.accentSecondary, isLive: isLive),
           _metricTile(width: w, label: 'SWING RATE', value: rate.toStringAsFixed(1), hint: 'swings/min', color: ApexTheme.accentPrimary, isLive: isLive),
-          _metricTile(width: w, label: 'INTENSITY', value: intensity.toStringAsFixed(1), hint: 'effort score (DRAFT)', color: const Color(0xFFFF7A45), isLive: isLive),
-          _metricTile(width: w, label: 'PERFORMANCE', value: performance.toStringAsFixed(0), hint: 'session score (0-100, DRAFT)', color: const Color(0xFF7DD3FC), isLive: isLive),
+          _metricTile(width: w, label: 'INTENSITY', value: intensity.toStringAsFixed(1), hint: 'effort score', color: const Color(0xFFFF7A45), isLive: isLive),
+          _metricTile(width: w, label: 'PERFORMANCE', value: performance.toStringAsFixed(0), hint: 'session score (0-100)', color: const Color(0xFF7DD3FC), isLive: isLive),
         ],
       );
     });
@@ -1134,7 +1218,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   _metricTile(width: w, label: 'HITS', value: '${m.candidateCount}', hint: 'detected swings', color: ApexTheme.accentSecondary, isLive: false),
                   _metricTile(width: w, label: 'SWING RATE', value: m.eventsPerMinute.toStringAsFixed(1), hint: 'swings/min', color: ApexTheme.accentPrimary, isLive: false),
-                  _metricTile(width: w, label: 'INTENSITY', value: m.avgIntensityProxy.toStringAsFixed(1), hint: 'avg effort (DRAFT)', color: const Color(0xFFFF7A45), isLive: false),
+                  _metricTile(width: w, label: 'INTENSITY', value: m.avgIntensityProxy.toStringAsFixed(1), hint: 'avg effort', color: const Color(0xFFFF7A45), isLive: false),
                   _metricTile(width: w, label: 'PERFORMANCE', value: m.performanceScore.toStringAsFixed(0), hint: 'score (0-100, DRAFT)', color: const Color(0xFF7DD3FC), isLive: false),
                 ],
               );

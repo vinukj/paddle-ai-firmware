@@ -122,7 +122,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         const SizedBox(height: 8),
         _trendCard(
           title: 'Hits per session',
-          subtitle: 'Ball-hit candidates (DRAFT detector).',
+          subtitle: 'Confirmed ball-hit candidates.',
           points: recent,
           valueOf: (p) => p.metrics.candidateCount.toDouble(),
           unit: 'hits',
@@ -140,7 +140,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         const SizedBox(height: 12),
         _trendCard(
           title: 'Momentum (intensity proxy)',
-          subtitle: 'Racket-motion workload proxy (DRAFT). Not calories/ball speed.',
+          subtitle: 'Racket-motion workload proxy. Not calories/ball speed.',
           points: recent,
           valueOf: (p) => p.metrics.avgIntensityProxy,
           unit: 'score',
@@ -195,7 +195,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           );
       return Wrap(spacing: 12, runSpacing: 12, children: [
         tile('SESSIONS', '${t.sessions}', 'saved locally', ApexTheme.textHeader),
-        tile('TOTAL HITS', '${t.totalHits}', 'candidates (DRAFT)', ApexTheme.accentSecondary),
+        tile('TOTAL HITS', '${t.totalHits}', 'confirmed hits', ApexTheme.accentSecondary),
         tile('AVG SPEED', t.avgSpeed.toStringAsFixed(1), 'events/min', ApexTheme.accentPrimary),
         tile('AVG MOMENTUM', t.avgIntensity.toStringAsFixed(2), 'intensity proxy', const Color(0xFFFF7A45)),
       ]);

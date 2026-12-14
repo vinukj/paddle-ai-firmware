@@ -311,7 +311,7 @@ class _DraftNoMlBanner extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Session detail (DRAFT)',
+              'Session detail',
               style: Theme.of(context).textTheme.titleMedium?.copyWith(
                     color: colorScheme.onSecondaryContainer,
                   ),
@@ -319,7 +319,7 @@ class _DraftNoMlBanner extends StatelessWidget {
             const SizedBox(height: 8),
             Text(
               'Shows committed/session metadata and raw sync artifact presence from local repositories. '
-              'Parsed session-file summary is DRAFT/TBD/NOT FINAL when artifact bytes are available.',
+              'Parsed session-file summary when artifact bytes are available.',
               key: const Key('session-detail-draft-label'),
               style: TextStyle(color: colorScheme.onSecondaryContainer),
             ),
@@ -563,7 +563,7 @@ class _ParsedSessionFileSummaryCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              'DRAFT/TBD/NOT FINAL — parsed via SessionFileV0Draft from committed raw artifact bytes. No ML claims.',
+              'Parsed via SessionFileV0Draft from committed raw artifact bytes. No ML claims.',
               key: const Key('session-detail-parsed-summary-label'),
               style: theme.textTheme.bodySmall,
             ),

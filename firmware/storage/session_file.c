@@ -29,9 +29,7 @@ static uint32_t rd_u32_le(const uint8_t *b) {
     return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
 }
 
-uint16_t paddle_session_file_crc16_placeholder(const uint8_t *data, size_t len) {
-    /* DRAFT/TBD: CRC-16/CCITT-FALSE placeholder. NOT protocol-final. */
-    uint16_t crc = 0xFFFFu;
+static uint16_t crc16_update(uint16_t crc, const uint8_t *data, size_t len) {
     for (size_t i = 0; i < len; ++i) {
         crc ^= (uint16_t)data[i] << 8;
         for (int j = 0; j < 8; ++j) {
@@ -40,6 +38,31 @@ uint16_t paddle_session_file_crc16_placeholder(const uint8_t *data, size_t len) 
     }
     return crc;
 }
+
+uint16_t paddle_session_file_crc16_placeholder(const uint8_t *data, size_t len) {
+    /* DRAFT/TBD: CRC-16/CCITT-FALSE placeholder. NOT protocol-final. */
+    return crc16_update(0xFFFFu, data, len);
+}
+
+static bool sf_has_storage(const paddle_session_file_t *sf) {
+    return sf != NULL && (sf->buf != NULL || sf->io != NULL);
+}
+
+static bool sf_read_bytes(const paddle_session_file_t *sf, uint32_t off, uint8_t *out, uint32_t len) {
+    if (sf->io != NULL) return sf->io->read(sf->io->ctx, off, out, len);
+    memcpy(out, sf->buf + off, len);
+    return true;
+}
+
+static bool sf_write_bytes(paddle_session_file_t *sf, uint32_t off, const uint8_t *data, uint32_t len) {
+    if (sf->io != NULL) return sf->io->write(sf->io->ctx, off, data, len);
+    memcpy(sf->buf + off, data, len);
+    return true;
+}
+
+/* Staging for one frame (max payload frame). The view payload pointer is
+ * valid until the next validate/append call; callers decode immediately. */
+static uint8_t g_frame_stage[PADDLE_SESSION_FRAME_OVERHEAD + PADDLE_SESSION_FRAME_MAX_PAYLOAD];
 
 static bool frame_type_known(uint16_t t) {
     return t == PADDLE_SESSION_FRAME_SESSION_HEADER ||
@@ -58,16 +81,30 @@ paddle_journal_status_t paddle_session_file_init(paddle_session_file_t *sf, uint
     return PADDLE_JOURNAL_OK;
 }
 
+paddle_journal_status_t paddle_session_file_init_flash(paddle_session_file_t *sf,
+                                                       const paddle_session_file_io_t *io,
+                                                       uint32_t cap) {
+    if (sf == NULL || io == NULL || io->read == NULL || io->write == NULL ||
+        cap < PADDLE_SESSION_FRAME_OVERHEAD) {
+        return PADDLE_JOURNAL_ERR_INVALID;
+    }
+    memset(sf, 0, sizeof(*sf));
+    sf->io = io;
+    sf->cap = cap;
+    return PADDLE_JOURNAL_OK;
+}
+
 static paddle_journal_status_t validate_frame_at(const paddle_session_file_t *sf, uint32_t offset,
                                                  paddle_session_frame_view_t *out) {
-    if (sf == NULL || sf->buf == NULL) return PADDLE_JOURNAL_ERR_INVALID;
+    if (!sf_has_storage(sf)) return PADDLE_JOURNAL_ERR_INVALID;
     if (offset > sf->cap) return PADDLE_JOURNAL_ERR_INVALID;
     if (sf->cap - offset < PADDLE_SESSION_FRAME_OVERHEAD) return PADDLE_JOURNAL_ERR_CORRUPT;
 
-    const uint8_t *p = sf->buf + offset;
-    uint16_t type = rd_u16_le(p + 0);
-    uint16_t payload_len = rd_u16_le(p + 2);
-    uint32_t seq_or_id = rd_u32_le(p + 4);
+    uint8_t hdr[PADDLE_SESSION_FRAME_HEADER_SIZE];
+    if (!sf_read_bytes(sf, offset, hdr, sizeof(hdr))) return PADDLE_JOURNAL_ERR_IO;
+    uint16_t type = rd_u16_le(hdr + 0);
+    uint16_t payload_len = rd_u16_le(hdr + 2);
+    uint32_t seq_or_id = rd_u32_le(hdr + 4);
 
     /* Erased/unwritten NOR tail marker in mock-flash-mirrored buffers. */
     if (type == 0xFFFFu && payload_len == 0xFFFFu) {
@@ -79,15 +116,19 @@ static paddle_journal_status_t validate_frame_at(const paddle_session_file_t *sf
     uint32_t frame_size = PADDLE_SESSION_FRAME_HEADER_SIZE + (uint32_t)payload_len + PADDLE_SESSION_FRAME_FOOTER_SIZE;
     if (frame_size > sf->cap - offset) return PADDLE_JOURNAL_ERR_CORRUPT;
 
-    const uint8_t *payload = p + PADDLE_SESSION_FRAME_HEADER_SIZE;
-    uint16_t payload_crc = rd_u16_le(p + PADDLE_SESSION_FRAME_HEADER_SIZE + payload_len);
-    uint16_t frame_crc = rd_u16_le(p + PADDLE_SESSION_FRAME_HEADER_SIZE + payload_len + 2u);
+    if (!sf_read_bytes(sf, offset + PADDLE_SESSION_FRAME_HEADER_SIZE, g_frame_stage,
+                       (uint32_t)payload_len + PADDLE_SESSION_FRAME_FOOTER_SIZE)) {
+        return PADDLE_JOURNAL_ERR_IO;
+    }
+    const uint8_t *payload = g_frame_stage;
+    uint16_t payload_crc = rd_u16_le(g_frame_stage + payload_len);
+    uint16_t frame_crc = rd_u16_le(g_frame_stage + payload_len + 2u);
 
     /* DRAFT/TBD verification hooks: payload CRC and frame CRC placeholders. */
     uint16_t exp_payload_crc = paddle_session_file_crc16_placeholder(payload, payload_len);
     if (exp_payload_crc != payload_crc) return PADDLE_JOURNAL_ERR_CORRUPT;
-
-    uint16_t exp_frame_crc = paddle_session_file_crc16_placeholder(p, PADDLE_SESSION_FRAME_HEADER_SIZE + payload_len + 2u);
+    uint16_t exp_frame_crc = crc16_update(0xFFFFu, hdr, sizeof(hdr));
+    exp_frame_crc = crc16_update(exp_frame_crc, payload, (size_t)payload_len + 2u);
     if (exp_frame_crc != frame_crc) return PADDLE_JOURNAL_ERR_CORRUPT;
 
     if (out != NULL) {
@@ -124,7 +165,7 @@ int paddle_session_file_verify_payload_crc(const uint8_t *frame, uint32_t frame_
 
 static paddle_journal_status_t append_frame(paddle_session_file_t *sf, uint16_t type, uint32_t seq_or_id,
                                             const uint8_t *payload, uint16_t payload_len) {
-    if (sf == NULL || sf->buf == NULL) return PADDLE_JOURNAL_ERR_INVALID;
+    if (!sf_has_storage(sf)) return PADDLE_JOURNAL_ERR_INVALID;
     if (payload == NULL && payload_len != 0) return PADDLE_JOURNAL_ERR_INVALID;
     if (payload_len > PADDLE_SESSION_FRAME_MAX_PAYLOAD) return PADDLE_JOURNAL_ERR_INVALID;
 
@@ -134,7 +175,7 @@ static paddle_journal_status_t append_frame(paddle_session_file_t *sf, uint16_t 
         return PADDLE_JOURNAL_ERR_FULL;
     }
 
-    uint8_t *p = sf->buf + sf->write_pos;
+    uint8_t *p = g_frame_stage;
     wr_u16_le(p + 0, type);
     wr_u16_le(p + 2, payload_len);
     wr_u32_le(p + 4, seq_or_id);
@@ -146,13 +187,14 @@ static paddle_journal_status_t append_frame(paddle_session_file_t *sf, uint16_t 
     uint16_t frame_crc = paddle_session_file_crc16_placeholder(p, PADDLE_SESSION_FRAME_HEADER_SIZE + payload_len + 2u);
     wr_u16_le(p + PADDLE_SESSION_FRAME_HEADER_SIZE + payload_len + 2u, frame_crc);
 
+    if (!sf_write_bytes(sf, sf->write_pos, p, frame_size)) return PADDLE_JOURNAL_ERR_IO;
     sf->write_pos += frame_size;
     sf->dirty = true;
     return PADDLE_JOURNAL_OK;
 }
 
 paddle_journal_status_t paddle_session_file_recover(paddle_session_file_t *sf) {
-    if (sf == NULL || sf->buf == NULL) return PADDLE_JOURNAL_ERR_INVALID;
+    if (!sf_has_storage(sf)) return PADDLE_JOURNAL_ERR_INVALID;
 
     uint32_t pos = 0;
     uint32_t committed_pos = 0;

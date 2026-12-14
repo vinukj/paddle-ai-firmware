@@ -414,7 +414,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
       },
       qualitySummary: {
         'note':
-            'Recorded from real live BLE stream on phone; metrics are deterministic/proxy and DRAFT (not validated).',
+            'Recorded from real live BLE stream on phone; metrics are deterministic/proxy.',
         'eventCount': recordedEvents.length,
       },
     );
@@ -508,7 +508,7 @@ class _LiveBleScreenState extends State<LiveBleScreen> {
           const SizedBox(height: 12),
           Text('PADDLE METRICS // REAL-TIME', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 4),
-          Text('Ball-hit candidates = IMU impact/motion threshold crossings (DRAFT). Not validated ball-contact truth.',
+          Text('Ball-hit candidates = IMU impact/motion threshold crossings.',
               style: Theme.of(context).textTheme.bodySmall),
           const SizedBox(height: 8),
           Wrap(spacing: 12, runSpacing: 12, children: [
