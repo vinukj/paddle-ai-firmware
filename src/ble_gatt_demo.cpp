@@ -173,36 +173,8 @@ void read_session_index(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt
   }
 }
 
-void read_data_chunk(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
-  (void)conn_hdl;
-  uint16_t offset = request ? request->offset : 0;
-  memset(g_readBuf, 0, sizeof(g_readBuf));
-  size_t out_len = 0;
-  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_DATA_CHUNK, offset, g_readBuf, sizeof(g_readBuf), &out_len);
-  if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
-    chr->write(g_readBuf, out_len);
-  } else {
-    // Always reply (empty packet parses as empty last chunk on phone).
-    uint8_t empty[12] = {0};
-    chr->write(empty, sizeof(empty));
-  }
-}
-
-void read_status_error(uint16_t conn_hdl, BLECharacteristic *chr, ble_gatts_evt_read_t *request) {
-  (void)conn_hdl; (void)request;
-  memset(g_readBuf, 0, 64);
-  size_t out_len = 0;
-  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_STATUS_ERROR, 0, g_readBuf, 64, &out_len);
-  if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
-    chr->write(g_readBuf, out_len);
-  } else {
-    chr->write(g_readBuf, 4);
-  }
-}
-
 // Append any new session-image bytes [g_persistedPos, sf.write_pos) to the
 // persistent file. No-op when persistence unavailable or nothing new.
-// Frame CRCs in the image let recovery discard a torn tail after power loss.
 static void persistSessionBytes() {
   if (!g_persistOk || !g_recorder_ok) return;
   const uint32_t wp = g_sf.write_pos;
@@ -235,14 +207,38 @@ static bool loadPersistedSession() {
   if (paddle_session_file_init(&g_sf, g_session_buf, sizeof(g_session_buf)) != PADDLE_JOURNAL_OK) return false;
   if (paddle_session_file_recover(&g_sf) != PADDLE_JOURNAL_OK) return false;
   if (g_sf.write_pos == 0) return false;
-  // Truncate any torn tail beyond the last valid frame so future appends
-  // continue from a clean boundary.
   if (fsize != g_sf.write_pos) {
     auto w = InternalFS.open(kSessionPath, Adafruit_LittleFS_Namespace::FILE_O_WRITE);
     if (w) { w.truncate(g_sf.write_pos); w.flush(); w.close(); }
   }
   g_persistedPos = g_sf.write_pos;
   return true;
+}
+
+// Stored-value serving (read-authorize callbacks do not reply reliably on
+// this stack; plain readable values do). Prepared synchronously on every
+// transfer-control write so the phone's immediately-following read is fresh.
+static void publishChunkValue() {
+  memset(g_readBuf, 0, sizeof(g_readBuf));
+  size_t out_len = 0;
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_DATA_CHUNK, 0, g_readBuf, sizeof(g_readBuf), &out_len);
+  if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
+    chrDataChunk.write(g_readBuf, out_len);
+  } else {
+    uint8_t empty[12] = {0};
+    chrDataChunk.write(empty, sizeof(empty));
+  }
+}
+
+static void publishStatusValue() {
+  memset(g_readBuf, 0, 64);
+  size_t out_len = 0;
+  auto st = paddle_ble_gatt_handle_read(PADDLE_BLE_UUID_CHAR_STATUS_ERROR, 0, g_readBuf, 64, &out_len);
+  if (st == PADDLE_BLE_GATT_STATUS_OK && out_len > 0) {
+    chrStatusError.write(g_readBuf, out_len);
+  } else {
+    chrStatusError.write(g_readBuf, 4);
+  }
 }
 
 static void refresh_ble_session_source() {
@@ -273,6 +269,7 @@ static void refresh_ble_session_source() {
     uint8_t empty[14] = {0};
     chrSessionIndex.write(empty, sizeof(empty));
   }
+  publishStatusValue();
 }
 
 static void doStartSession() {
@@ -350,8 +347,9 @@ void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *dat
     }
   }
   paddle_ble_gatt_handle_write(PADDLE_BLE_UUID_CHAR_TRANSFER_CONTROL, data, len);
-  // Ensure source/index are fresh for sync requests.
-  // (kept lightweight; main refresh happens in loop)
+  // Prepare fresh chunk/status values for the phone's following reads.
+  publishChunkValue();
+  publishStatusValue();
 }
 
 void startAdv() {
@@ -530,8 +528,11 @@ void setup() {
   chrDataChunk.setProperties(CHR_PROPS_NOTIFY | CHR_PROPS_READ);
   chrDataChunk.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   chrDataChunk.setMaxLen(244);
-  chrDataChunk.setReadAuthorizeCallback(read_data_chunk);
   chrDataChunk.begin();
+  {
+    uint8_t empty[12] = {0};
+    chrDataChunk.write(empty, sizeof(empty));
+  }
 
   chrLiveStream.setProperties(CHR_PROPS_NOTIFY);
   chrLiveStream.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
@@ -542,8 +543,8 @@ void setup() {
   chrStatusError.setProperties(CHR_PROPS_READ | CHR_PROPS_NOTIFY);
   chrStatusError.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   chrStatusError.setMaxLen(64);
-  chrStatusError.setReadAuthorizeCallback(read_status_error);
   chrStatusError.begin();
+  publishStatusValue();
 
   // Publish real session index value after chars are initialized.
   refresh_ble_session_source();
