@@ -273,7 +273,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
           setupId: 'ble-sync',
           sport: 'paddle',
           startMonoMs: header?.sessionStartUnixMs ?? 0,
-          endMonoMs: (header?.sessionStartUnixMs ?? 0) + (events.isNotEmpty ? events.last.startMs + events.last.durationMs : 0),
+          endMonoMs: ((header?.sessionStartUnixMs ?? 0) > 0)
+              ? (header!.sessionStartUnixMs +
+                  (events.isNotEmpty ? events.last.startMs + events.last.durationMs - events.first.startMs : 0))
+              : null,
           firmwareVersion: header?.firmwareVersion ?? 'unknown',
           protocolVersion: 'v0-draft',
           schemaVersion: header?.schemaVersion ?? 0,
@@ -284,6 +287,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           syncState: SessionSyncState.committed,
           qualitySummary: {
             'source': 'ble_sync',
+            'startedUnixMs': header?.sessionStartUnixMs ?? 0,
+            'durationMs': events.isEmpty ? 0 : (events.last.startMs + events.last.durationMs - events.first.startMs),
             'eventCount': events.length,
             'frames': decoded.frames.length,
             'crcPlaceholderChecked': 'no',
@@ -780,6 +785,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (ctrl == null) throw Exception('Control characteristic not found. Reconnect and try again.');
     final payload = Uint8List(32);
     payload[0] = op; // 0x10=start, 0x11=stop
+    if (op == 0x10) {
+      // Device has no wall clock: send phone unix time (LE u64 at bytes 4..11)
+      // so the persisted session header carries a real start timestamp.
+      final unixMs = DateTime.now().millisecondsSinceEpoch;
+      for (var i = 0; i < 8; i++) {
+        payload[4 + i] = (unixMs >> (8 * i)) & 0xFF;
+      }
+    }
     await ctrl.write(payload, withoutResponse: false);
   }
 
@@ -1030,6 +1043,34 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
+  String _sessionWhenLine(Session session) {
+    final startedMs = (session.qualitySummary['startedUnixMs'] as int?) ?? session.startMonoMs;
+    final durMs = (session.qualitySummary['durationMs'] as int?) ??
+        ((session.endMonoMs != null && startedMs > 0) ? session.endMonoMs! - startedMs : 0);
+    final started = startedMs > 0 ? DateTime.fromMillisecondsSinceEpoch(startedMs) : null;
+    final date = started == null ? 'unknown' : _fmtSessionDate(started);
+    return 'Started: $date • Duration: ${_fmtDuration(durMs)}';
+  }
+
+  String _fmtSessionDate(DateTime dt) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    var h = dt.hour % 12;
+    if (h == 0) h = 12;
+    final ampm = dt.hour < 12 ? 'AM' : 'PM';
+    final mm = dt.minute.toString().padLeft(2, '0');
+    return '${dt.day} ${months[dt.month - 1]} ${dt.year}, $h:$mm $ampm';
+  }
+
+  String _fmtDuration(int ms) {
+    if (ms <= 0) return '0:00';
+    final totalSec = ms ~/ 1000;
+    final h = totalSec ~/ 3600;
+    final m = (totalSec % 3600) ~/ 60;
+    final sec = totalSec % 60;
+    final ss = sec.toString().padLeft(2, '0');
+    return h > 0 ? '$h:${m.toString().padLeft(2, '0')}:$ss' : '$m:$ss';
+  }
+
   Widget _lastSessionCard(Session session, DeterministicMetrics m) {
     final hasData = m.candidateCount > 0;
     return ApexCard(
@@ -1062,6 +1103,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const SizedBox(height: 4),
           Text(
             'Sync: ${session.syncState.name} • Integrity: ${session.integrityStatus}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          const SizedBox(height: 2),
+          Text(
+            _sessionWhenLine(session),
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 12),

@@ -45,6 +45,7 @@ static bool g_recorder_ok = false;
 static uint32_t g_samples = 0;
 static uint32_t g_lastEventCount = 0;
 static volatile bool g_cmdStartRequested = false;
+static volatile uint64_t g_pendingStartUnixMs = 0; // phone wall-clock at START
 static volatile bool g_cmdStopRequested = false;
 static volatile bool g_sessionActive = false;
 
@@ -306,7 +307,7 @@ static void doStartSession() {
   cfg.header.attitude_delta_scale_q16 = 1u << 16;
   cfg.header.feature_algo_version = 1;
   cfg.session_start_mono_ms = millis();
-  cfg.header.session_start_unix_ms = 0;
+  cfg.session_start_unix_ms = g_pendingStartUnixMs; // copied into header by manager_start
   uint32_t t = millis();
   for (int i = 0; i < 16; ++i) cfg.header.device_session_uuid[i] = (uint8_t)(0xA0 + i);
   memcpy(&cfg.header.device_session_uuid[12], &t, sizeof(t));
@@ -339,6 +340,11 @@ void write_transfer_ctrl(uint16_t conn_hdl, BLECharacteristic *chr, uint8_t *dat
   if (len == 32 && data != NULL) {
     const uint8_t op = data[0];
     if (op == 0x10) { // START SESSION (defer to loop to avoid race/crash in BLE callback)
+      // Phone sends its wall-clock unix ms in payload bytes 4..11 (LE) so the
+      // persisted session header carries a real start timestamp.
+      uint64_t unixMs = 0;
+      for (int i = 0; i < 8; ++i) unixMs |= (uint64_t)data[4 + i] << (8 * i);
+      g_pendingStartUnixMs = unixMs;
       g_cmdStartRequested = true;
       return;
     } else if (op == 0x11) { // STOP SESSION
