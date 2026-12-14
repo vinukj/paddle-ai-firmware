@@ -809,8 +809,15 @@ void loop() {
     prevDeleted = ts.deleted;
     refresh_ble_session_source();
     (void)qspiCacheFlushPublic();
-    { // DEBUG: watch frame-CRC bytes at 244 in flash
+    { // DEBUG: watch frame-CRC bytes at 244 in flash (5 repeated reads)
       static uint8_t dbg[30] __attribute__((aligned(4)));
+      for (int rep = 0; rep < 5; ++rep) {
+        if (g_persistOk && qspiReadAt(240, dbg, 8)) {
+          Serial.print("R244=");
+          for (int i = 0; i < 8; ++i) { if (dbg[i] < 16) Serial.print('0'); Serial.print(dbg[i], HEX); }
+          Serial.println();
+        }
+      }
       if (g_persistOk && qspiReadAt(216, dbg, 30)) {
         Serial.print("FLASH244=");
         for (int i = 26; i < 30; ++i) { if (dbg[i] < 16) Serial.print('0'); Serial.print(dbg[i], HEX); }
