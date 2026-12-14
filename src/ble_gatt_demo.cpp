@@ -370,6 +370,18 @@ static bool loadPersistedSession() {
   g_qcache.fresh = false;
   g_qcache.sector = 0xFFFFFFFFu;
   if (paddle_session_file_init_flash(&g_sf, &g_qspiIo, kQspiRegionSize) != PADDLE_JOURNAL_OK) return false;
+  { // DEBUG byte compare direct vs io at 216
+    static uint8_t db1[40] __attribute__((aligned(4)));
+    static uint8_t db2[40] __attribute__((aligned(4)));
+    (void)qspiReadAt(216, db1, 30);
+    (void)g_qspiIo.read(g_qspiIo.ctx, 216, db2, 30);
+    Serial.print("DIRECT216=");
+    for (int i = 0; i < 30; ++i) { if (db1[i] < 16) Serial.print('0'); Serial.print(db1[i], HEX); }
+    Serial.println();
+    Serial.print("IO216=");
+    for (int i = 0; i < 30; ++i) { if (db2[i] < 16) Serial.print('0'); Serial.print(db2[i], HEX); }
+    Serial.println();
+  }
   { // DEBUG frame scan
     uint32_t spos = 0;
     for (int i = 0; i < 8; ++i) {
